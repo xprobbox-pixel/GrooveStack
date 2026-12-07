@@ -21,6 +21,19 @@ ctest --preset macos
 
 The macOS preset targets arm64 and x86_64 with deployment target 11.0. Outputs appear under `build/macos/GrooveStack_artefacts/Release/` in `AU`, `VST3` and `Standalone`. Windows outputs are under `build/windows/GrooveStack_artefacts/Release/`. Copy `.component` to `~/Library/Audio/Plug-Ins/Components` or `.vst3` to `~/Library/Audio/Plug-Ins/VST3` on macOS. On Windows install VST3 in `C:\Program Files\Common Files\VST3`.
 
+## macOS installer
+
+Build a single `.pkg` containing AU and VST3, both selected by default:
+
+```sh
+cmake --build build/macos --target macos_installer
+python3 scripts/verify-macos-installer.py build/macos/installers/GrooveStack-0.1.0-macOS-Universal2.pkg
+```
+
+The installer is written to `build/macos/installers/GrooveStack-0.1.0-macOS-Universal2.pkg` with a SHA-256 checksum. It installs `GrooveStack.component` into `/Library/Audio/Plug-Ins/Components` and `GrooveStack.vst3` into `/Library/Audio/Plug-Ins/VST3`, for all users. Administrator authorisation is requested by macOS Installer. Quit your DAW before installation, then reopen it and rescan plugins if needed. Existing copies at those destinations are upgraded without relocating the payload to another plugin folder.
+
+By default this is an unsigned development installer with ad-hoc signed plugin bundles. Developer ID signing and notarisation are optional build hooks: set `GROOVESTACK_APPLICATION_IDENTITY`, `GROOVESTACK_INSTALLER_IDENTITY`, and, for notarisation, `GROOVESTACK_NOTARY_PROFILE` to a configured keychain profile. No credentials are embedded in the project. Release signing/notarisation and a real installation/DAW scan remain pending.
+
 The local snapshot harness renders the actual plugin editor, including its controls:
 
 ```sh
@@ -42,4 +55,4 @@ Exports live in `~/Documents/GrooveStack Exports` by default and outlive the plu
 
 JUCE is pinned to 8.0.12 commit `29396c22c93392d6738e021b83196283d6e4d850`; Signalsmith Stretch to `88061fd4eda56a2353c5d65c74aa3f4ccf76f9da`; its Linear dependency uses 0.6.6. See [dependency notices](docs/DEPENDENCIES.md). No source-code release licence is selected yet. JUCE licensing must be resolved before distribution.
 
-CI builds Universal 2 macOS and x64 Windows artifacts and a portable ZIP. These are development artifacts. Signing, notarisation, native installers and real DAW compatibility tests remain pending.
+CI builds Universal 2 macOS and x64 Windows artifacts and a portable ZIP. These are development artifacts. A native macOS AU/VST3 installer is available. Release signing, notarisation, a Windows installer and real DAW compatibility tests remain pending.

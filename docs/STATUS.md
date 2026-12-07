@@ -27,7 +27,7 @@ This first slice establishes the repository, the reference-style JUCE editor and
 - Filters are first-order HP/LP, not a final filter design. Filter and pan parameter ramps remain to implement; gain/master are smoothed. Transient Off is dry. Short/Medium/Long use onset-triggered exponential decay constants of 45/90/160 ms with an 8 ms hold and 25 ms retrigger guard. Envelope quality on real material needs validation.
 - Export currently offers 1/2/4/8 bars and 24-bit with lane level/pan/filters. Pre-mix, 16-bar group length, float WAV, stereo master mixdown, source names/export manifests and job progress/cancellation remain pending. Stems deliberately ignore lane mute/solo and master trim. WAV output is atomic per file; failed groups can leave already completed stems in their unique export folder.
 - Native drag needs firsthand testing in each DAW. No promise is made about multi-file drops creating separate tracks.
-- Portable CI artifacts are configured. Native installers, signing/notarisation hooks and release licence decisions are pending. Windows and DAW qualification remain pending.
+- Portable CI artifacts and a native Universal 2 macOS AU/VST3 installer are configured. The macOS installer provides separate default-selected format choices, fixed system destinations, upgrade receipts, dependency notices and optional Developer ID/notarisation hooks. Release signing/notarisation, a Windows installer and release licence decisions remain pending. Windows and DAW qualification remain pending.
 
 ## Verification matrix
 

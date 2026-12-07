@@ -41,3 +41,17 @@ install(FILES "${signalsmith-stretch_SOURCE_DIR}/LICENSE.txt" DESTINATION notice
 install(FILES "${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" DESTINATION notices RENAME Signalsmith-Linear.txt)
 
 install(DIRECTORY assets/ DESTINATION assets)
+
+if(APPLE)
+  set(GROOVESTACK_NOTICES_DIR "${CMAKE_BINARY_DIR}/installer-notices")
+  file(MAKE_DIRECTORY "${GROOVESTACK_NOTICES_DIR}")
+  configure_file("${juce_SOURCE_DIR}/LICENSE.md" "${GROOVESTACK_NOTICES_DIR}/JUCE.md" COPYONLY)
+  configure_file("${signalsmith-stretch_SOURCE_DIR}/LICENSE.txt" "${GROOVESTACK_NOTICES_DIR}/Signalsmith-Stretch.txt" COPYONLY)
+  configure_file("${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" "${GROOVESTACK_NOTICES_DIR}/Signalsmith-Linear.txt" COPYONLY)
+  add_custom_target(macos_installer
+    COMMAND /bin/bash "${CMAKE_SOURCE_DIR}/scripts/build-macos-installer.sh"
+      "${CMAKE_BINARY_DIR}" "${PROJECT_VERSION}" "$<CONFIG>" "${GROOVESTACK_NOTICES_DIR}"
+    DEPENDS GrooveStack_AU GrooveStack_VST3
+    COMMENT "Building macOS Universal 2 AU and VST3 installer"
+    VERBATIM)
+endif()

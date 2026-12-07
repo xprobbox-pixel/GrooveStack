@@ -22,8 +22,17 @@ jobs:
       - run: cmake --build --preset ${{ matrix.preset }} --parallel 3
       - run: ctest --preset ${{ matrix.preset }}
       - run: cmake --build build/${{ matrix.preset }} --target package
+      - name: Build macOS AU and VST3 installer
+        if: runner.os == 'macOS'
+        run: cmake --build build/macos --target macos_installer
+      - name: Verify macOS installer payload and default choices
+        if: runner.os == 'macOS'
+        run: python scripts/verify-macos-installer.py build/macos/installers/GrooveStack-0.1.0-macOS-Universal2.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: GrooveStack-${{ matrix.preset }}-development
-          path: build/${{ matrix.preset }}/GrooveStack-*.zip
+          path: |
+            build/${{ matrix.preset }}/GrooveStack-*.zip
+            build/${{ matrix.preset }}/installers/*.pkg
+            build/${{ matrix.preset }}/installers/*.sha256
           compression-level: 0
