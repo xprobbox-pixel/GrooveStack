@@ -38,3 +38,13 @@ Rebuilt macOS Universal 2 AU, VST3 and standalone, then ran CTest: all three sui
 ### Key matching
 
 58 checks cover exact source preference, shortest-interval same-mode transposition, unknown/mismatched-mode exclusion, major/minor source replacement, Camelot tags, compatible rerolls, held lane preservation/warnings, releasing Hold, Key Lock off/on, undo, no-compatible-source handling, preserved duration, actual rendered A-to-C pitch measured from waveform zero crossings, transposition recall beyond two semitones, and opening the editor without overwriting the selected key. The existing core suite's 53 checks also passed.
+
+## Windows x64 installer
+
+On 7 December 2026, Windows Server 2022 / MSVC 19.44.35230 built the native 0.1.1 VST3, standalone and tests. Inno Setup 6.7.1 produced `GrooveStack-0.1.1-Windows-x64-Setup.exe` (3,857,102 bytes). The three CTest suites passed. Windows installation verification actually ran the installer and uninstaller on the disposable CI worker: both installed plugin files matched their source hashes, the plugin PE architecture was x64, dependency inspection found no separate MSVC runtime requirement, dependency notices and the uninstaller were present, and uninstall removed the plugin while preserving an AppData sentinel.
+
+The downloaded artifact matched GitHub's SHA-256 digest, and the extracted installer matched its generated checksum. Local output: `build/windows/installers/GrooveStack-0.1.1-Windows-x64-Setup.exe`; install/uninstall logs and `result.txt` are next to it under `verification/`.
+
+Successful Windows job: https://github.com/xprobbox-pixel/GrooveStack/actions/runs/47936521657/job/147038516376
+
+The installer is unsigned. Authenticode signing and firsthand Windows DAW tests remain pending. An earlier packaging attempt compiled successfully but could not write a checksum because its child PowerShell lacked `Get-FileHash`; hashing now uses .NET directly and the complete rerun passed.

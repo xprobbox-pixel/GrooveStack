@@ -27,14 +27,14 @@ This first slice establishes the repository, the reference-style JUCE editor and
 - Filters are first-order HP/LP, not a final filter design. Filter and pan parameter ramps remain to implement; gain/master are smoothed. Transient Off is dry. Short/Medium/Long use onset-triggered exponential decay constants of 45/90/160 ms with an 8 ms hold and 25 ms retrigger guard. Envelope quality on real material needs validation.
 - Export currently offers 1/2/4/8 bars and 24-bit with lane level/pan/filters. Pre-mix, 16-bar group length, float WAV, stereo master mixdown, source names/export manifests and job progress/cancellation remain pending. Stems deliberately ignore lane mute/solo and master trim. WAV output is atomic per file; failed groups can leave already completed stems in their unique export folder.
 - Native drag needs firsthand testing in each DAW. No promise is made about multi-file drops creating separate tracks.
-- Portable CI artifacts and a native Universal 2 macOS AU/VST3 installer are configured. The macOS installer provides separate default-selected format choices, fixed system destinations, upgrade receipts, dependency notices and optional Developer ID/notarisation hooks. Release signing/notarisation, a Windows installer and release licence decisions remain pending. Windows and DAW qualification remain pending.
+- Portable CI artifacts and a native Universal 2 macOS AU/VST3 installer are configured. The macOS installer provides separate default-selected format choices, fixed system destinations, upgrade receipts, dependency notices and optional Developer ID/notarisation hooks. Windows x64 VST3 installer builds and silent install/uninstall checks have passed on the native Windows runner. Release signing/notarisation and licence decisions remain pending; firsthand DAW qualification remains pending.
 
 ## Verification matrix
 
 | Environment | Build | Runtime/host validation |
 | --- | --- | --- |
 | macOS 15.7.9, AppleClang 17, SDK 15.5 | AU, VST3 and standalone Universal 2 builds passed | 151 checks across core, recursive-import and key-matching suites passed; native editor snapshot checked |
-| Windows x64, VS 2022 | CI configured | Pending |
+| Windows Server 2022 x64, MSVC 19.44 | Native VST3 and standalone CI builds passed | Core/import/key suites and real silent install/uninstall passed; installed payload hashes, x64 architecture, static runtime and user-data preservation verified |
 | Ableton Live macOS / Windows | Plugin formats configured | Pending: host sync, single/multi-stem drag, project reload |
 | Logic Pro AU | AU target configured | Pending: AU validation and real host session |
 | REAPER VST3 | VST3 target configured | Pending |

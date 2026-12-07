@@ -72,4 +72,4 @@ Exports live in `~/Documents/GrooveStack Exports` by default and outlive the plu
 
 JUCE is pinned to 8.0.12 commit `29396c22c93392d6738e021b83196283d6e4d850`; Signalsmith Stretch to `88061fd4eda56a2353c5d65c74aa3f4ccf76f9da`; its Linear dependency uses 0.6.6. See [dependency notices](docs/DEPENDENCIES.md). No source-code release licence is selected yet. JUCE licensing must be resolved before distribution.
 
-CI builds Universal 2 macOS and x64 Windows artifacts and a portable ZIP. These are development artifacts. A native macOS AU/VST3 installer is available. Release signing, notarisation, real DAW compatibility tests remain pending. Native Windows VST3 installer builds are configured.
+CI builds Universal 2 macOS and x64 Windows artifacts and a portable ZIP. These are development artifacts. A native macOS AU/VST3 installer is available. Release signing, notarisation, real DAW compatibility tests remain pending. Native Windows VST3 installer builds and real silent install/uninstall checks passed in CI.
