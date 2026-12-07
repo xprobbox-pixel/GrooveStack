@@ -1,0 +1,45 @@
+# GrooveStack
+
+An offline sample-pack groove instrument built with C++20, JUCE and CMake.
+Development repository: https://github.com/xprobbox-pixel/GrooveStack
+
+The interface follows the supplied GrooveStack reference: brushed graphite panels, nine coloured waveform lanes, cyan selection lighting, amber holds, cobalt Generate, metal level knobs and a stereo master meter. All controls and surfaces are drawn in JUCE and scale together from 1000 × 667 to 1920 × 1280.
+
+![GrooveStack editor](assets/GrooveStack.png)
+
+This is a **development foundation**, not a release-qualified implementation of the entire [product brief](docs/product-brief.txt). Read [implementation status](docs/STATUS.md) before host use.
+
+## Build
+
+Requires CMake 3.24+, Ninja, a C++20 compiler, and macOS Command Line Tools/Xcode or Windows Visual Studio 2022 C++ desktop tools. On Windows run from an x64 developer shell. Dependencies download on the initial configure; runtime use is offline.
+
+```sh
+cmake --preset macos    # or windows
+cmake --build --preset macos
+ctest --preset macos
+```
+
+The macOS preset targets arm64 and x86_64 with deployment target 11.0. Outputs appear under `build/macos/GrooveStack_artefacts/Release/` in `AU`, `VST3` and `Standalone`. Windows outputs are under `build/windows/GrooveStack_artefacts/Release/`. Copy `.component` to `~/Library/Audio/Plug-Ins/Components` or `.vst3` to `~/Library/Audio/Plug-Ins/VST3` on macOS. On Windows install VST3 in `C:\Program Files\Common Files\VST3`.
+
+The local snapshot harness renders the actual plugin editor, including its controls:
+
+```sh
+build/macos/GrooveStackTests_artefacts/Release/GrooveStackTests --snapshot /absolute/path/GrooveStack.png
+```
+
+## First groove
+
+1. Open the standalone app or insert GrooveStack as an instrument. No input bus is required.
+2. Press **DEMO** for eighteen original synthesised loops, or **ADD PACK** to import a folder, ZIP or audio files. Files can also be dropped on the window. Tags such as `Bass_126_Am_Loop.wav` supply role, tempo and key. Ambiguous or unresolved files remain outside automatic selection.
+3. Press the triangle or Space to audition, or start the host transport. Generate chooses candidates for unheld lanes; the amber padlock holds a lane. Dice rerolls one lane. `M` and `S` control mute and solo.
+4. Click a role or crop button to choose phrase length, crop start and reset nudge. Arrows rotate the source start by one beat. Click **FX** for lane high-pass, low-pass and pan settings.
+5. Set a common 1, 2, 4 or 8 bar range. **DRAG ALL** first renders persistent aligned 24-bit WAV files. After the status says ready, press it again to start a native file drag. Lane grip buttons render individual stems. The pack menu can reveal completed exports for manual DAW import.
+6. Use **SESSION** to save/open a `.groovestack` file. DAW state stores selections and linked paths. Demo audio is regenerated deterministically on recall.
+
+Exports live in `~/Documents/GrooveStack Exports` by default and outlive the plugin. Source folders stay linked; ZIPs expand into the platform application-data directory under `GrooveStack/Assets`.
+
+## Dependencies and release
+
+JUCE is pinned to 8.0.12 commit `29396c22c93392d6738e021b83196283d6e4d850`; Signalsmith Stretch to `88061fd4eda56a2353c5d65c74aa3f4ccf76f9da`; its Linear dependency uses 0.6.6. See [dependency notices](docs/DEPENDENCIES.md). No source-code release licence is selected yet. JUCE licensing must be resolved before distribution.
+
+CI builds Universal 2 macOS and x64 Windows artifacts and a portable ZIP. These are development artifacts. Signing, notarisation, native installers and real DAW compatibility tests remain pending.
