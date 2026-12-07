@@ -40,6 +40,21 @@ The local snapshot harness renders the actual plugin editor, including its contr
 build/macos/GrooveStackTests_artefacts/Release/GrooveStackTests --snapshot /absolute/path/GrooveStack.png
 ```
 
+## Windows installer
+
+On Windows x64 with Visual Studio C++ tools, CMake/Ninja, and Inno Setup 6.3+ installed:
+
+```powershell
+cmake --preset windows
+cmake --build build/windows --target windows_installer
+```
+
+The installer is `build/windows/installers/GrooveStack-0.1.1-Windows-x64-Setup.exe`, with a SHA-256 checksum. It installs VST3 system-wide into `C:\Program Files\Common Files\VST3\GrooveStack.vst3`. Administrator authorisation is requested. Quit your DAW before installing, then reopen it and rescan VST3 plugins. Uninstall through Windows Settings; sample packs, sessions and exports remain untouched. The MSVC runtime is linked statically, avoiding a separate redistributable download. Standalone remains available in the portable development ZIP.
+
+CI runs the three audio/import/key test suites and a real silent install/uninstall on a disposable Windows worker. The installer check compares every installed plugin file to the build, checks x64 architecture and runtime dependencies, confirms notices and uninstaller files, then removes the plugin while preserving a user-data sentinel. Do not run this install/uninstall check on a workstation with GrooveStack already installed.
+
+The default `.exe` is an unsigned development installer. Optional Authenticode signing uses `GROOVESTACK_WINDOWS_CERTIFICATE_SHA1` with a certificate already in the Windows store and `signtool.exe` on PATH. Firsthand Ableton/REAPER host tests remain pending.
+
 ## First groove
 
 1. Open the standalone app or insert GrooveStack as an instrument. No input bus is required.
@@ -57,4 +72,4 @@ Exports live in `~/Documents/GrooveStack Exports` by default and outlive the plu
 
 JUCE is pinned to 8.0.12 commit `29396c22c93392d6738e021b83196283d6e4d850`; Signalsmith Stretch to `88061fd4eda56a2353c5d65c74aa3f4ccf76f9da`; its Linear dependency uses 0.6.6. See [dependency notices](docs/DEPENDENCIES.md). No source-code release licence is selected yet. JUCE licensing must be resolved before distribution.
 
-CI builds Universal 2 macOS and x64 Windows artifacts and a portable ZIP. These are development artifacts. A native macOS AU/VST3 installer is available. Release signing, notarisation, a Windows installer and real DAW compatibility tests remain pending.
+CI builds Universal 2 macOS and x64 Windows artifacts and a portable ZIP. These are development artifacts. A native macOS AU/VST3 installer is available. Release signing, notarisation, real DAW compatibility tests remain pending. Native Windows VST3 installer builds are configured.

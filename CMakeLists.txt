@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.24)
 project(GrooveStack VERSION 0.1.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 include(FetchContent)
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 29396c22c93392d6738e021b83196283d6e4d850)
 FetchContent_Declare(signalsmith-stretch GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git GIT_TAG 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da GIT_SUBMODULES "")
@@ -44,16 +47,26 @@ install(FILES "${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" DESTINATION notices
 
 install(DIRECTORY assets/ DESTINATION assets)
 
-if(APPLE)
+if(APPLE OR WIN32)
   set(GROOVESTACK_NOTICES_DIR "${CMAKE_BINARY_DIR}/installer-notices")
   file(MAKE_DIRECTORY "${GROOVESTACK_NOTICES_DIR}")
   configure_file("${juce_SOURCE_DIR}/LICENSE.md" "${GROOVESTACK_NOTICES_DIR}/JUCE.md" COPYONLY)
   configure_file("${signalsmith-stretch_SOURCE_DIR}/LICENSE.txt" "${GROOVESTACK_NOTICES_DIR}/Signalsmith-Stretch.txt" COPYONLY)
   configure_file("${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" "${GROOVESTACK_NOTICES_DIR}/Signalsmith-Linear.txt" COPYONLY)
+endif()
+if(APPLE)
   add_custom_target(macos_installer
     COMMAND /bin/bash "${CMAKE_SOURCE_DIR}/scripts/build-macos-installer.sh"
       "${CMAKE_BINARY_DIR}" "${PROJECT_VERSION}" "$<CONFIG>" "${GROOVESTACK_NOTICES_DIR}"
     DEPENDS GrooveStack_AU GrooveStack_VST3
     COMMENT "Building macOS Universal 2 AU and VST3 installer"
+    VERBATIM)
+endif()
+if(WIN32)
+  add_custom_target(windows_installer
+    COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_SOURCE_DIR}/scripts/build-windows-installer.ps1"
+      -BuildDir "${CMAKE_BINARY_DIR}" -Version "${PROJECT_VERSION}" -Configuration "$<CONFIG>" -NoticesDir "${GROOVESTACK_NOTICES_DIR}"
+    DEPENDS GrooveStack_VST3
+    COMMENT "Building Windows x64 VST3 installer"
     VERBATIM)
 endif()
