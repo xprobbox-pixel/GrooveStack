@@ -1,0 +1,389 @@
+#include "Core.h"
+#include <regex>
+#include <signalsmith-stretch/signalsmith-stretch.h>
+#include <sstream>
+namespace gs
+{
+static bool match(const std::string &s, const char *r)
+{
+    return std::regex_search(s, std::regex(r, std::regex::icase));
+}
+Metadata classify(const juce::String &filename, double duration)
+{
+    Metadata m;
+    const auto s = filename.toLowerCase().toStdString();
+    if (match(
+            s,
+            R"((^|[^a-z])(one.?shot|oneshot|hit|fill|pad|texture|fx|full.?drum|drum.?mix|full.?mix|multitrack)([^a-z]|$))"))
+    {
+        m.reason = "Excluded mix, one-shot or non-loop material";
+        return m;
+    }
+    const std::array<const char *, 8> tokens{"kick|bd",
+                                             "bass|bs",
+                                             "hats?|hihat|hi.?hat|oh|ch|open.?hat|closed.?hat",
+                                             "clap|cp",
+                                             "perc|percussion|conga|bongo|shaker",
+                                             "tops?|top.?loop",
+                                             "lead|synth|melody",
+                                             "vocal|vox|vocal.?hook"};
+    const std::array<int, 8> indices{0, 1, 2, 3, 4, 6, 7, 8};
+    for (size_t i = 0; i < tokens.size(); ++i)
+        if (match(s, ("(^|[^a-z])(" + std::string(tokens[i]) + ")([^a-z]|$)").c_str()))
+        {
+            m.role = indices[i];
+            break;
+        }
+    std::smatch hit;
+    if (std::regex_search(s, hit, std::regex(R"((^|[^0-9])([0-9]{2,3})[ _-]*bpm([^a-z0-9]|$))")))
+        m.bpm = std::stod(hit[2]);
+    else if (m.role >= 0 &&
+             std::regex_search(s, hit,
+                               std::regex(R"((^|[_ -])(1[01][0-9]|12[0-9]|13[0-9]|14[0-9])([_ .-]|$))")))
+        m.bpm = std::stod(hit[2]);
+    if (m.bpm < 60 || m.bpm > 200)
+        m.bpm = 0;
+    if (std::regex_search(s, hit, std::regex(R"((^|[_ -])([a-g])([#b]?)(minor|min|major|maj|m)?([_ .-]|$))")))
+    {
+        const std::array<int, 7> notes{9, 11, 0, 2, 4, 5, 7};
+        m.root = notes[static_cast<size_t>(hit[2].str()[0] - 'a')];
+        if (hit[3] == "#")
+            ++m.root;
+        if (hit[3] == "b")
+            --m.root;
+        m.root = (m.root + 12) % 12;
+        const auto mode = hit[4].str();
+        if (!mode.empty())
+            m.mode = (mode == "major" || mode == "maj") ? 1 : 0;
+    }
+    if (m.bpm > 0 && duration > 0)
+    {
+        const double b = duration * m.bpm / 240.;
+        m.bars = juce::roundToInt(b);
+        if (m.bars < 1 || std::abs(b - m.bars) > .08)
+        {
+            m.reason = "Tempo/duration conflict: set source BPM and bars";
+            return m;
+        }
+    }
+    m.eligible = m.role >= 0 && m.bpm > 0;
+    m.reason = m.role < 0   ? "Unclassified: assign a lane role"
+               : m.bpm == 0 ? "Missing tempo: automatic selection disabled"
+                            : "Filename role and tempo tags";
+    return m;
+}
+int pitchFor(const Metadata &m, int role, int root, int mode, bool enabled)
+{
+    if (!enabled || m.root < 0)
+        return 0;
+    int d = (root - m.root + 18) % 12 - 6;
+    if ((role == 1 || role == 7) && m.mode == mode && std::abs(d) <= 1)
+        return d;
+    if (role == 4 || role == 5)
+    {
+        int fifth = (root + 7 - m.root + 18) % 12 - 6;
+        if (std::abs(fifth) < std::abs(d))
+            d = fifth;
+        return std::abs(d) <= 2 ? d : 0;
+    }
+    return 0;
+}
+int frameCount(int bars, double bpm, double rate)
+{
+    return static_cast<int>(std::llround(bars * 240. * rate / juce::jlimit(40., 240., bpm)));
+}
+static float sample(const Asset &a, int c, double p)
+{
+    const auto n = a.audio.getNumSamples();
+    const auto base = static_cast<int64_t>(std::floor(p));
+    const int i = static_cast<int>((base % n + n) % n), j = (i + 1) % n;
+    const float f = static_cast<float>(p - std::floor(p));
+    const auto *data = a.audio.getReadPointer(std::min(c, a.audio.getNumChannels() - 1));
+    return data[i] + f * (data[j] - data[i]);
+}
+std::unique_ptr<Plan> render(const State &s, double rate)
+{
+    auto plan = std::make_unique<Plan>();
+    plan->bpm = s.bpm;
+    plan->rate = rate;
+    for (int l = 0; l < laneCount; ++l)
+    {
+        const auto &lane = s.lanes[static_cast<size_t>(l)];
+        if (!lane.asset)
+            continue;
+        const auto &a = *lane.asset;
+        const int bars = std::min({lane.bars, s.bars, std::max(1, a.metadata.bars)});
+        plan->bars[static_cast<size_t>(l)] = bars;
+        const int frames = frameCount(bars, s.bpm, rate);
+        auto &out = plan->audio[static_cast<size_t>(l)];
+        out.setSize(2, frames);
+        out.clear();
+        const int inFrames = frameCount(bars, a.metadata.bpm, rate);
+        // Repeated periods provide spectral warm-up and cyclic boundaries. Keep the middle period.
+        juce::AudioBuffer<float> input(2, inFrames * 3), output(2, frames * 3 + 8192);
+        const double offset = (lane.cropBar * 4. + lane.nudge) * 60. / a.metadata.bpm * a.rate;
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < input.getNumSamples(); ++i)
+                input.setSample(c, i, sample(a, c, offset + (i % inFrames) * a.rate / rate));
+        if (std::abs(s.bpm - a.metadata.bpm) < .001 && lane.pitch == 0)
+        {
+            for (int c = 0; c < 2; ++c)
+                out.copyFrom(c, 0, input, c, 0, frames);
+        }
+        else
+        {
+            signalsmith::stretch::SignalsmithStretch<float> stretch;
+            stretch.presetDefault(2, rate);
+            stretch.setTransposeSemitones(lane.pitch);
+            const int latency =
+                stretch.outputLatency() +
+                juce::roundToInt(stretch.inputLatency() * static_cast<double>(frames) / inFrames);
+            stretch.process(input.getArrayOfReadPointers(), input.getNumSamples(),
+                            output.getArrayOfWritePointers(), frames * 3);
+            for (int c = 0; c < 2; ++c)
+                out.copyFrom(c, 0, output, c, frames + latency, frames);
+        }
+        // Five millisecond loop-edge fades. No temporal shortening of kick or tonal lanes.
+        const int fade = std::min(frames / 2, static_cast<int>(rate * .005));
+        for (int c = 0; c < 2; ++c)
+        {
+            out.applyGainRamp(c, 0, fade, 0, 1);
+            out.applyGainRamp(c, frames - fade, fade, 1, 0);
+        }
+        if (s.transient > 0 && (l == 2 || l == 3 || l == 4 || l == 5 || l == 6))
+        {
+            const double decay = std::array<double, 4>{0, .045, .09, .16}[static_cast<size_t>(s.transient)];
+            float envelope = 0;
+            int since = 0;
+            const float coef = static_cast<float>(std::exp(-1. / (rate * .003)));
+            for (int i = 0; i < frames; ++i)
+            {
+                const float v = std::max(std::abs(out.getSample(0, i)), std::abs(out.getSample(1, i)));
+                if (v > envelope * 2.0f && v > .04f && since > rate * .025)
+                    since = 0;
+                envelope = coef * envelope + (1 - coef) * v;
+                const float gain = static_cast<float>(std::exp(-std::max(0., since / rate - .008) / decay));
+                ++since;
+                for (int c = 0; c < 2; ++c)
+                    out.setSample(c, i, out.getSample(c, i) * gain);
+            }
+        }
+    }
+    return plan;
+}
+static void makePeaks(Asset &a)
+{
+    for (size_t x = 0; x < a.peaks.size(); ++x)
+    {
+        float peak = 0;
+        const int start = static_cast<int>(x * a.audio.getNumSamples() / a.peaks.size()),
+                  end = static_cast<int>((x + 1) * a.audio.getNumSamples() / a.peaks.size());
+        for (int i = start; i < end; ++i)
+            for (int c = 0; c < a.audio.getNumChannels(); ++c)
+                peak = std::max(peak, std::abs(a.audio.getSample(c, i)));
+        a.peaks[x] = peak;
+    }
+}
+std::vector<std::shared_ptr<const Asset>> demoAssets()
+{
+    std::vector<std::shared_ptr<const Asset>> result;
+    for (int variant = 0; variant < 2; ++variant)
+        for (int l = 0; l < laneCount; ++l)
+        {
+            auto a = std::make_shared<Asset>();
+            a->id = "demo-" + juce::String(l) + "-" + juce::String(variant);
+            a->pack = variant ? "Garage Grooves" : "Disco Tools";
+            a->metadata = {l, 9, 0, 4, 127, true, "Original synthesised demo loop"};
+            a->rate = 22050;
+            const int n = frameCount(4, 127, a->rate);
+            a->audio.setSize(1, n);
+            juce::Random random(l + 19 * variant + 1);
+            for (int i = 0; i < n; ++i)
+            {
+                const double beat = i / a->rate * 127 / 60.,
+                             t = std::fmod(beat, (l == 2 || l == 6) ? .5 : 1.) * 60 / 127;
+                float v = 0;
+                if (l == 0)
+                    v = static_cast<float>(std::sin(juce::MathConstants<double>::twoPi *
+                                                    (48 * t + 6 * (1 - std::exp(-t * 35)))) *
+                                           std::exp(-t * 22)) *
+                        .7f;
+                else if (l == 1)
+                    v = static_cast<float>(
+                            (std::sin(2 * juce::MathConstants<double>::pi * 55 * (variant ? 1.5 : 1) * i /
+                                      a->rate) +
+                             .25 * std::sin(2 * juce::MathConstants<double>::pi * 110 * i / a->rate)) *
+                            std::exp(-t * 9)) *
+                        .28f;
+                else if (l == 7)
+                    v = static_cast<float>(std::sin(2 * juce::MathConstants<double>::pi * 440 * i / a->rate) *
+                                           std::exp(-t * 35)) *
+                        .12f;
+                else if (l == 8)
+                    v = static_cast<float>(std::sin(2 * juce::MathConstants<double>::pi * 220 * i / a->rate) *
+                                           std::sin(2 * juce::MathConstants<double>::pi * 3 * i / a->rate) *
+                                           std::exp(-t * 12)) *
+                        .12f;
+                else
+                {
+                    v = (random.nextFloat() * 2 - 1) * static_cast<float>(std::exp(-t * (l == 3 ? 35 : 90))) *
+                        .23f;
+                    if (l == 3 && static_cast<int>(beat) % 2 == 0)
+                        v = 0;
+                }
+                a->audio.setSample(0, i, v);
+            }
+            makePeaks(*a);
+            result.push_back(a);
+        }
+    return result;
+}
+ImportResult importPaths(const juce::StringArray &paths, std::atomic<bool> &cancel)
+{
+    ImportResult result;
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    juce::Array<juce::File> files;
+    auto appendDirectory = [&](const juce::File &directory)
+    {
+        for (const auto &entry : juce::RangedDirectoryIterator(directory, true, "*", juce::File::findFiles,
+                                                               juce::File::FollowSymlinks::no))
+        {
+            if (cancel || files.size() >= 10000)
+                break;
+            files.add(entry.getFile());
+        }
+    };
+    const auto store = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                           .getChildFile("GrooveStack/Assets");
+    for (const auto &path : paths)
+    {
+        if (cancel)
+            return result;
+        juce::File f(path);
+        if (f.hasFileExtension("zip"))
+        {
+            juce::ZipFile zip(f);
+            int64_t expanded = 0;
+            bool safe = zip.getNumEntries() > 0 && zip.getNumEntries() <= 10000;
+            for (int i = 0; i < zip.getNumEntries() && safe; ++i)
+            {
+                const auto *e = zip.getEntry(i);
+                if (e->uncompressedSize < 0 || e->uncompressedSize > 1024LL * 1024 * 1024 - expanded)
+                {
+                    safe = false;
+                    break;
+                }
+                expanded += e->uncompressedSize;
+                auto name = e->filename.replaceCharacter('\\', '/');
+                safe = !e->isSymbolicLink && !name.startsWithChar('/') && !name.contains(":") &&
+                       !juce::StringArray::fromTokens(name, "/", "").contains("..") &&
+                       e->uncompressedSize >= 0 && expanded < 1024LL * 1024 * 1024;
+            }
+            if (!safe)
+            {
+                result.diagnostics.add(f.getFileName() + ": unsafe/oversized archive rejected");
+                ++result.skipped;
+                continue;
+            }
+            auto destination = store.getChildFile(juce::Uuid().toString());
+            auto status = destination.createDirectory();
+            if (status.wasOk())
+                status = zip.uncompressTo(destination, false);
+            if (status.failed())
+            {
+                result.diagnostics.add(status.getErrorMessage());
+                destination.deleteRecursively();
+                continue;
+            }
+            appendDirectory(destination);
+        }
+        else if (f.isDirectory())
+            appendDirectory(f);
+        else
+            files.add(f);
+    }
+    int64_t decodedBytes = 0;
+    for (const auto &file : files)
+    {
+        if (cancel)
+            break;
+        if (file.isHidden() || file.getFullPathName().contains("__MACOSX"))
+            continue;
+        if (!file.hasFileExtension("wav;aif;aiff;flac;ogg;mp3"))
+        {
+            ++result.skipped;
+            continue;
+        }
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+        if (!reader || reader->lengthInSamples <= 0 || reader->lengthInSamples > reader->sampleRate * 120 ||
+            reader->numChannels < 1 || reader->numChannels > 2 || reader->sampleRate < 8000 ||
+            reader->sampleRate > 192000 || !std::isfinite(reader->sampleRate))
+        {
+            ++result.skipped;
+            result.diagnostics.add(file.getFileName() + ": corrupt, unsupported, >120s or >2 channels");
+            continue;
+        }
+        const auto bytes =
+            reader->lengthInSamples * reader->numChannels * static_cast<int64_t>(sizeof(float));
+        if (decodedBytes + bytes > 512LL * 1024 * 1024)
+        {
+            ++result.skipped;
+            result.diagnostics.add(file.getFileName() + ": 512 MiB decoded import limit reached");
+            continue;
+        }
+        decodedBytes += bytes;
+        auto a = std::make_shared<Asset>();
+        a->path = file.getFullPathName();
+        a->pack = file.getParentDirectory().getFileName();
+        a->rate = reader->sampleRate;
+        a->metadata = classify(file.getFileNameWithoutExtension(), reader->lengthInSamples / a->rate);
+        a->audio.setSize(static_cast<int>(reader->numChannels), static_cast<int>(reader->lengthInSamples));
+        if (!reader->read(&a->audio, 0, a->audio.getNumSamples(), 0, true, true))
+        {
+            ++result.skipped;
+            continue;
+        }
+        juce::SHA256 hash(file);
+        a->id = hash.toHexString();
+        makePeaks(*a);
+        if (!a->metadata.eligible)
+            ++result.unclassified;
+        result.assets.push_back(a);
+    }
+    return result;
+}
+juce::var serialise(const State &s, const std::vector<std::shared_ptr<const Asset>> &assets)
+{
+    auto *o = new juce::DynamicObject();
+    o->setProperty("version", 1);
+    o->setProperty("bpm", s.bpm);
+    o->setProperty("bars", s.bars);
+    o->setProperty("root", s.root);
+    o->setProperty("mode", s.mode);
+    o->setProperty("key", s.key);
+    o->setProperty("transient", s.transient);
+    std::ostringstream rng;
+    rng << s.rng;
+    o->setProperty("rng", juce::String(rng.str()));
+    juce::Array<juce::var> paths;
+    for (auto &a : assets)
+        if (a->path.isNotEmpty())
+            paths.add(a->path);
+    o->setProperty("paths", paths);
+    juce::Array<juce::var> lanes;
+    for (auto &l : s.lanes)
+    {
+        auto *v = new juce::DynamicObject();
+        v->setProperty("asset", l.asset ? l.asset->id : "");
+        v->setProperty("held", l.held);
+        v->setProperty("crop", l.cropBar);
+        v->setProperty("bars", l.bars);
+        v->setProperty("nudge", l.nudge);
+        v->setProperty("pitch", l.pitch);
+        lanes.add(juce::var(v));
+    }
+    o->setProperty("lanes", lanes);
+    return juce::var(o);
+}
+} // namespace gs

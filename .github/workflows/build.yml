@@ -1,0 +1,29 @@
+name: Development builds
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            preset: macos
+          - os: windows-2022
+            preset: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - run: python -m pip install cmake==4.5.1 ninja==1.13.2
+      - run: cmake --preset ${{ matrix.preset }}
+      - run: cmake --build --preset ${{ matrix.preset }} --parallel 3
+      - run: ctest --preset ${{ matrix.preset }}
+      - run: cmake --build build/${{ matrix.preset }} --target package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GrooveStack-${{ matrix.preset }}-development
+          path: build/${{ matrix.preset }}/GrooveStack-*.zip
+          compression-level: 0
