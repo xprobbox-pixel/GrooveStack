@@ -5,6 +5,14 @@ param(
     [Parameter(Mandatory=$true)][string]$NoticesDir
 )
 $ErrorActionPreference = 'Stop'
+
+function Get-FileDigest([string]$Path) {
+    $Hasher = [Security.Cryptography.SHA256]::Create()
+    $Stream = [IO.File]::OpenRead($Path)
+    try { return [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $Stream.Dispose(); $Hasher.Dispose() }
+}
+
 $BuildDir = (Resolve-Path $BuildDir).Path
 $PluginDir = Join-Path $BuildDir "GrooveStack_artefacts/$Configuration/VST3/GrooveStack.vst3"
 $Binary = Join-Path $PluginDir 'Contents/x86_64-win/GrooveStack.vst3'
@@ -35,7 +43,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Installer signing failed: $LASTEXITCODE" }
     }
     Move-Item -Force $Package (Join-Path $OutputDir $Name)
-    $Digest = (Get-FileHash (Join-Path $OutputDir $Name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Digest = Get-FileDigest (Join-Path $OutputDir $Name)
     [IO.File]::WriteAllText((Join-Path $OutputDir "$Name.sha256"), "$Digest  $Name`n")
     Write-Host "Installer ready: $(Join-Path $OutputDir $Name)"
 } finally {

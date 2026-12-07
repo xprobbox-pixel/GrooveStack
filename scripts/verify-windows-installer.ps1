@@ -4,6 +4,14 @@ param(
 )
 # Run only on a disposable Windows CI worker. This performs a real silent install/uninstall.
 $ErrorActionPreference = 'Stop'
+
+function Get-FileDigest([string]$Path) {
+    $Hasher = [Security.Cryptography.SHA256]::Create()
+    $Stream = [IO.File]::OpenRead($Path)
+    try { return [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $Stream.Dispose(); $Hasher.Dispose() }
+}
+
 $Package = (Resolve-Path $Package).Path
 $PluginDir = (Resolve-Path $PluginDir).Path
 $Target = Join-Path $env:CommonProgramFiles 'VST3/GrooveStack.vst3'
@@ -24,7 +32,7 @@ try {
         $Relative = [IO.Path]::GetRelativePath($PluginDir, $File.FullName)
         $Installed = Join-Path $Target $Relative
         if (-not (Test-Path $Installed)) { throw "Missing installed file: $Relative" }
-        if ((Get-FileHash $Installed).Hash -ne (Get-FileHash $File.FullName).Hash) { throw "Installed bytes differ: $Relative" }
+        if ((Get-FileDigest $Installed) -ne (Get-FileDigest $File.FullName)) { throw "Installed bytes differ: $Relative" }
     }
     $Binary = Join-Path $Target 'Contents/x86_64-win/GrooveStack.vst3'
     $Bytes = [IO.File]::ReadAllBytes($Binary)

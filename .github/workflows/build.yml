@@ -36,6 +36,7 @@ jobs:
         shell: pwsh
         run: ./scripts/verify-windows-installer.ps1 -Package build/windows/installers/GrooveStack-0.1.1-Windows-x64-Setup.exe -PluginDir build/windows/GrooveStack_artefacts/Release/VST3/GrooveStack.vst3
       - uses: actions/upload-artifact@v4
+        if: success() || failure()
         with:
           name: GrooveStack-${{ matrix.preset }}-development
           path: |
