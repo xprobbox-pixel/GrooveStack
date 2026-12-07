@@ -334,13 +334,16 @@ GrooveStackEditor::GrooveStackEditor(GrooveStackProcessor &p) : AudioProcessorEd
     bpm.setTooltip("Fallback tempo. Host tempo takes priority during playback.");
     key = &add("KEY", {911, 18, 116, 46}, [this] { processor.edit([](auto &s) { s.key = !s.key; }); });
     key->getProperties().set("led", true);
+    key->setTitle("Key Lock");
+    key->setTooltip(
+        "Key Lock: exact-key tonal loops first, otherwise transpose same-mode loops. Held lanes stay fixed.");
     for (int i = 0; i < 12; ++i)
         root.addItem(StringArray{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}[i], i + 1);
-    root.setSelectedId(10);
+    root.setSelectedId(processor.state.root + 1, dontSendNotification);
     root.onChange = [this] { processor.edit([this](auto &s) { s.root = root.getSelectedId() - 1; }); };
     mode.addItem("MINOR", 1);
     mode.addItem("MAJOR", 2);
-    mode.setSelectedId(1);
+    mode.setSelectedId(processor.state.mode + 1, dontSendNotification);
     mode.onChange = [this] { processor.edit([this](auto &s) { s.mode = mode.getSelectedId() - 1; }); };
     for (auto *c : {&root, &mode})
     {
@@ -600,10 +603,22 @@ void GrooveStackEditor::paint(Graphics &raw)
             if (lane.pitch != 0)
                 text(g, (lane.pitch > 0 ? "+" : "") + String(lane.pitch) + " st", {850, y + 1, 61, 13}, 10,
                      Colour(0xffe8faff), Justification::centredRight);
+            const auto fit = gs::matchKey(lane.asset->metadata, l, processor.state.root, processor.state.mode,
+                                          processor.state.key);
+            if (lane.held && (!fit.allowed || fit.semitones != lane.pitch))
+                text(g, "HELD / KEY UNCHANGED", {694, y + 31, 216, 14}, 10, Colour(0xffffbe36),
+                     Justification::centredRight);
         }
         else
         {
-            text(g, "IMPORT A PACK TO FILL THIS LANE", r, 12, Colour(0xff496171));
+            const bool keyBlocked =
+                processor.state.key && (l == 1 || l == 7 || l == 8) &&
+                std::any_of(processor.assets.begin(), processor.assets.end(),
+                            [l](const auto &a) { return a->metadata.eligible && a->metadata.role == l; });
+            text(g,
+                 keyBlocked ? "NO KEY-COMPATIBLE LOOPS / CHOOSE ANOTHER KEY"
+                            : "IMPORT A PACK TO FILL THIS LANE",
+                 r, 12, Colour(0xff496171));
             g.setColour(colour.withAlpha(.4f));
             g.drawLine(305, y + 23, 916, y + 23, .7f);
         }
@@ -691,8 +706,14 @@ void GrooveStackEditor::timerCallback()
     for (int l = 0; l < gs::laneCount; ++l)
         holds[static_cast<size_t>(l)]->setToggleState(processor.state.lanes[static_cast<size_t>(l)].held,
                                                       dontSendNotification);
-    root.setSelectedId(processor.state.root + 1, dontSendNotification);
-    mode.setSelectedId(processor.state.mode + 1, dontSendNotification);
+    key->setEnabled(!processor.busy);
+    root.setEnabled(!processor.busy);
+    mode.setEnabled(!processor.busy);
+    if (!processor.busy)
+    {
+        root.setSelectedId(processor.state.root + 1, dontSendNotification);
+        mode.setSelectedId(processor.state.mode + 1, dontSendNotification);
+    }
     StringArray packs;
     for (auto &a : processor.assets)
         packs.addIfNotAlreadyThere(a->pack);
@@ -722,38 +743,39 @@ void GrooveStackEditor::timerCallback()
 void GrooveStackEditor::pickPack()
 {
     PopupMenu m;
-    m.addItem(1, "Import folder...");
+    m.addItem(1, "Import folder and all subfolders...");
     m.addItem(2, "Import ZIP / audio files...");
     m.addItem(3, "Cancel current import", processor.busy);
-    m.showMenuAsync(PopupMenu::Options(),
-                    [safe = Component::SafePointer<GrooveStackEditor>(this)](int choice)
-                    {
-                        if (!safe || !choice)
-                            return;
-                        if (choice == 3)
-                        {
-                            safe->processor.cancelImport();
-                            return;
-                        }
-                        safe->chooser = std::make_unique<FileChooser>(
-                            "Add local sample pack", File(),
-                            choice == 1 ? "*" : "*.zip;*.wav;*.aif;*.aiff;*.mp3;*.flac;*.ogg");
-                        safe->chooser->launchAsync(
-                            FileBrowserComponent::openMode |
-                                (choice == 1 ? FileBrowserComponent::canSelectDirectories
-                                             : FileBrowserComponent::canSelectFiles |
-                                                   FileBrowserComponent::canSelectMultipleItems),
-                            [safe](const FileChooser &f)
-                            {
-                                if (!safe)
-                                    return;
-                                StringArray paths;
-                                for (auto &file : f.getResults())
-                                    paths.add(file.getFullPathName());
-                                if (!paths.isEmpty())
-                                    safe->processor.import(paths);
-                            });
-                    });
+    m.showMenuAsync(
+        PopupMenu::Options(),
+        [safe = Component::SafePointer<GrooveStackEditor>(this)](int choice)
+        {
+            if (!safe || !choice)
+                return;
+            if (choice == 3)
+            {
+                safe->processor.cancelImport();
+                return;
+            }
+            safe->chooser = std::make_unique<FileChooser>(
+                choice == 1 ? "Choose pack folder - all subfolders are included" : "Add ZIP or audio files",
+                File(), choice == 1 ? "*" : "*.zip;*.wav;*.aif;*.aiff;*.mp3;*.flac;*.ogg");
+            safe->chooser->launchAsync(FileBrowserComponent::openMode |
+                                           (choice == 1 ? FileBrowserComponent::canSelectDirectories |
+                                                              FileBrowserComponent::canSelectMultipleItems
+                                                        : FileBrowserComponent::canSelectFiles |
+                                                              FileBrowserComponent::canSelectMultipleItems),
+                                       [safe](const FileChooser &f)
+                                       {
+                                           if (!safe)
+                                               return;
+                                           StringArray paths;
+                                           for (auto &file : f.getResults())
+                                               paths.add(file.getFullPathName());
+                                           if (!paths.isEmpty())
+                                               safe->processor.import(paths);
+                                       });
+        });
 }
 void GrooveStackEditor::laneMenu(int l)
 {
@@ -865,7 +887,11 @@ void GrooveStackEditor::packMenu(int index)
     PopupMenu m;
     m.addSectionHeader("Active sample pool");
     for (int i = 0; i < packs.size(); ++i)
-        m.addItem(i + 1, packs[i], true, true);
+    {
+        const auto count = std::count_if(processor.assets.begin(), processor.assets.end(),
+                                         [&](const auto &a) { return a->pack == packs[i]; });
+        m.addItem(i + 1, packs[i] + " (" + String(static_cast<int>(count)) + " samples)", true, true);
+    }
     if (packs.isEmpty())
         m.addItem(1, "Load original demo loops");
     m.addSeparator();

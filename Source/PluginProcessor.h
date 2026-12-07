@@ -85,7 +85,7 @@ class GrooveStackProcessor final : public juce::AudioProcessor,
   private:
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     void timerCallback() override;
-    void rebuild(gs::State, bool);
+    void rebuild(gs::State, bool, juce::String readyStatus = "Ready / 4/4 source grid");
     void deliver(std::function<void()>);
     void handleAsyncUpdate() override;
     void restore(juce::var);

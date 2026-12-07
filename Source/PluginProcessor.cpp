@@ -234,7 +234,7 @@ void GrooveStackProcessor::handleAsyncUpdate()
     for (auto &fn : queue)
         fn();
 }
-void GrooveStackProcessor::rebuild(gs::State next, bool history)
+void GrooveStackProcessor::rebuild(gs::State next, bool history, String readyStatus)
 {
     const int token = ++revision;
     busy = true;
@@ -242,7 +242,7 @@ void GrooveStackProcessor::rebuild(gs::State next, bool history)
     exportFiles.clear();
     const double rate = engineRate.load();
     workers.addJob(
-        [this, next = std::move(next), history, token, rate]() mutable
+        [this, next = std::move(next), history, token, rate, readyStatus]() mutable
         {
             if (token != revision.load())
                 return;
@@ -274,7 +274,7 @@ void GrooveStackProcessor::rebuild(gs::State next, bool history)
             }
             slots[static_cast<size_t>(slot)].plan = std::move(plan);
             deliver(
-                [this, next = std::move(next), history, token, slot]() mutable
+                [this, next = std::move(next), history, token, slot, readyStatus]() mutable
                 {
                     if (token != revision.load())
                     {
@@ -296,26 +296,130 @@ void GrooveStackProcessor::rebuild(gs::State next, bool history)
                     if (old >= 0)
                         slots[static_cast<size_t>(old)].usage = 0;
                     busy = false;
-                    status = "Ready / 4/4 source grid";
+                    status = readyStatus;
                     updateSavedState();
                 });
         });
 }
+namespace
+{
+struct Candidate
+{
+    std::shared_ptr<const gs::Asset> asset;
+    int pitch = 0;
+};
+// One eligibility rule is shared by generation and key-driven replacement.
+bool chooseLane(gs::State &next, const std::vector<std::shared_ptr<const gs::Asset>> &assets, int index,
+                bool keepCompatible, StringArray &unavailable)
+{
+    auto &lane = next.lanes[static_cast<size_t>(index)];
+    if (lane.held)
+        return false;
+    std::vector<Candidate> candidates;
+    for (const auto &asset : assets)
+    {
+        if (!asset->metadata.eligible || asset->metadata.role != (index == 5 ? 4 : index))
+            continue;
+        const auto fit = gs::matchKey(asset->metadata, index, next.root, next.mode, next.key);
+        if (fit.allowed)
+            candidates.push_back({asset, fit.semitones});
+    }
+    if (candidates.empty())
+    {
+        if (next.key && (index == 1 || index == 7 || index == 8 || index == 4 || index == 5))
+            unavailable.add(gs::roles[static_cast<size_t>(index)]);
+        if (lane.asset && !gs::matchKey(lane.asset->metadata, index, next.root, next.mode, next.key).allowed)
+        {
+            lane.asset.reset();
+            lane.pitch = lane.cropBar = lane.nudge = 0;
+            return true;
+        }
+        return false;
+    }
+    if (index == 4 || index == 5)
+    {
+        const auto &other = next.lanes[index == 4 ? 5 : 4].asset;
+        if (other && std::any_of(candidates.begin(), candidates.end(),
+                                 [&](const auto &c) { return c.asset->id != other->id; }))
+            std::erase_if(candidates, [&](const auto &c) { return c.asset->id == other->id; });
+    }
+    // An explicit roll can use a transposed alternative rather than repeat the only exact source.
+    if (!keepCompatible && lane.asset && candidates.size() > 1)
+        std::erase_if(candidates, [&](const auto &c) { return c.asset->id == lane.asset->id; });
+    int closest = 12;
+    for (const auto &c : candidates)
+        closest = std::min(closest, std::abs(c.pitch));
+    std::erase_if(candidates, [closest](const auto &c) { return std::abs(c.pitch) != closest; });
+    if (keepCompatible && lane.asset)
+        for (const auto &c : candidates)
+            if (c.asset->id == lane.asset->id)
+            {
+                const bool changed = lane.pitch != c.pitch || lane.asset != c.asset;
+                lane.asset = c.asset;
+                lane.pitch = c.pitch;
+                return changed;
+            }
+    if (lane.asset && candidates.size() > 1)
+        std::erase_if(candidates, [&](const auto &c) { return c.asset->id == lane.asset->id; });
+    std::vector<double> weights;
+    for (const auto &c : candidates)
+        weights.push_back(std::exp(-std::abs(c.asset->metadata.bpm - next.bpm) * .05));
+    std::discrete_distribution<size_t> distribution(weights.begin(), weights.end());
+    const auto &selected = candidates[distribution(next.rng)];
+    const bool replaced = !lane.asset || lane.asset->id != selected.asset->id;
+    const bool changed = replaced || lane.pitch != selected.pitch || lane.asset != selected.asset;
+    lane.asset = selected.asset;
+    lane.pitch = selected.pitch;
+    if (replaced)
+    {
+        lane.cropBar = lane.nudge = 0;
+        lane.bars = std::min(8, std::max(1, lane.asset->metadata.bars));
+    }
+    return changed;
+}
+String keyStatus(const gs::State &state, const StringArray &unavailable)
+{
+    if (!state.key)
+        return "Key Lock OFF / original sample pitch";
+    String message = "Key Lock ON / exact matches or transposed loops";
+    if (!unavailable.isEmpty())
+        message += " / no compatible loops: " + unavailable.joinIntoString(", ");
+    StringArray held;
+    for (int l = 0; l < gs::laneCount; ++l)
+    {
+        const auto &lane = state.lanes[static_cast<size_t>(l)];
+        if (!lane.held || !lane.asset)
+            continue;
+        const auto fit = gs::matchKey(lane.asset->metadata, l, state.root, state.mode, true);
+        if (!fit.allowed || fit.semitones != lane.pitch)
+            held.add(gs::roles[static_cast<size_t>(l)]);
+    }
+    if (!held.isEmpty())
+        message += " / held unchanged: " + held.joinIntoString(", ");
+    return message;
+}
+} // namespace
 void GrooveStackProcessor::edit(std::function<void(gs::State &)> fn, bool history)
 {
     if (busy)
         return;
     auto next = state;
     fn(next);
-    for (int l = 0; l < gs::laneCount; ++l)
-    {
-        auto &lane = next.lanes[static_cast<size_t>(l)];
-        if (lane.asset && !lane.held)
-            lane.pitch = gs::pitchFor(lane.asset->metadata, l, next.root, next.mode, next.key);
-        if (!next.key)
+    const bool changedKey = next.key != state.key || next.root != state.root || next.mode != state.mode;
+    StringArray unavailable;
+    if (!next.key)
+        for (auto &lane : next.lanes)
             lane.pitch = 0;
-    }
-    rebuild(std::move(next), history);
+    else if (changedKey)
+        for (int l : {1, 4, 5, 7, 8})
+            chooseLane(next, assets, l, true, unavailable);
+    else
+        for (int l = 0; l < gs::laneCount; ++l)
+            if (state.lanes[static_cast<size_t>(l)].held && !next.lanes[static_cast<size_t>(l)].held)
+                chooseLane(next, assets, l, true, unavailable);
+    const auto message =
+        changedKey || !unavailable.isEmpty() ? keyStatus(next, unavailable) : "Ready / 4/4 source grid";
+    rebuild(std::move(next), history, message);
 }
 void GrooveStackProcessor::generate(int only)
 {
@@ -323,49 +427,15 @@ void GrooveStackProcessor::generate(int only)
         return;
     auto next = state;
     bool changed = false;
+    StringArray unavailable;
     for (int l = 0; l < gs::laneCount; ++l)
-    {
-        auto &lane = next.lanes[static_cast<size_t>(l)];
-        if (lane.held || (only >= 0 && only != l))
-            continue;
-        std::vector<std::shared_ptr<const gs::Asset>> pool;
-        double best = -1e9;
-        for (auto &a : assets)
-        {
-            const auto &m = a->metadata;
-            if (!m.eligible || m.role != (l == 5 ? 4 : l))
-                continue;
-            if (l == 5 && next.lanes[4].asset && a->id == next.lanes[4].asset->id)
-                continue;
-            double score = -std::abs(m.bpm - next.bpm) * .01;
-            if (lane.asset && a->id == lane.asset->id)
-                score -= 100;
-            if (next.key && (l == 1 || l == 7))
-            {
-                const int d = (next.root - m.root + 18) % 12 - 6;
-                score += (m.root >= 0 && m.mode == next.mode && std::abs(d) <= 1) ? (d == 0 ? 10 : 8) : 0;
-            }
-            if (score > best + .1)
-            {
-                pool.clear();
-                best = score;
-            }
-            if (score >= best - .1)
-                pool.push_back(a);
-        }
-        if (pool.empty())
-            continue;
-        auto a = pool[next.rng() % pool.size()];
-        lane.asset = a;
-        lane.cropBar = lane.nudge = 0;
-        lane.bars = std::min(8, std::max(1, a->metadata.bars));
-        lane.pitch = gs::pitchFor(a->metadata, l, next.root, next.mode, next.key);
-        changed = true;
-    }
+        if (only < 0 || only == l)
+            changed = chooseLane(next, assets, l, false, unavailable) || changed;
+    const auto message = keyStatus(next, unavailable);
     if (changed)
-        rebuild(std::move(next), true);
+        rebuild(std::move(next), true, message);
     else
-        status = "No new eligible loops / import a tagged pack";
+        status = unavailable.isEmpty() ? "No new eligible loops / import a tagged pack" : message;
 }
 void GrooveStackProcessor::undo()
 {
@@ -426,17 +496,28 @@ void GrooveStackProcessor::import(const StringArray &paths)
                         status = "Import cancelled";
                         return;
                     }
-                    const bool first = assets.empty();
+                    const bool first = std::none_of(state.lanes.begin(), state.lanes.end(),
+                                                    [](const auto &lane) { return lane.asset != nullptr; });
                     for (auto &a : result.assets)
-                        if (std::none_of(assets.begin(), assets.end(),
-                                         [&](auto &b) { return a->id == b->id; }))
+                    {
+                        const auto existing = std::find_if(assets.begin(), assets.end(),
+                                                           [&](const auto &b) { return a->id == b->id; });
+                        if (existing == assets.end())
                             assets.push_back(a);
+                        else if ((a->metadata.eligible && !(*existing)->metadata.eligible) ||
+                                 (a->metadata.root >= 0 && (*existing)->metadata.root < 0) ||
+                                 (a->metadata.mode >= 0 && (*existing)->metadata.mode < 0) ||
+                                 (a->metadata.eligible && a->metadataContext.isNotEmpty() &&
+                                  (*existing)->metadataContext.isEmpty()))
+                            *existing = a;
+                    }
                     status = String(result.assets.size()) + " files / " + String(result.unclassified) +
                              " need metadata / " + String(result.skipped) + " skipped";
                     if (!result.diagnostics.isEmpty())
                         status += " / " + result.diagnostics[0];
                     updateSavedState();
-                    if (first)
+                    if (first && std::any_of(assets.begin(), assets.end(),
+                                             [](const auto &a) { return a->metadata.eligible; }))
                         generate();
                 });
         });
@@ -488,8 +569,22 @@ void GrooveStackProcessor::restore(var json)
         [this, json, paths, token]
         {
             std::atomic<bool> stop{false};
-            auto imported = gs::importPaths(paths, stop);
-            auto all = gs::demoAssets();
+            gs::ImportResult imported;
+            if (auto *records = json["sources"].getArray())
+            {
+                std::vector<gs::ImportSource> sources;
+                for (const auto &record : *records)
+                    sources.push_back(
+                        {record["path"].toString(), record["pack"].toString(), record["context"].toString()});
+                imported = gs::importSources(sources, stop);
+            }
+            else
+                imported = gs::importPaths(paths, stop);
+            bool includeDemo = static_cast<bool>(json["demo"]);
+            if (auto *lanes = json["lanes"].getArray())
+                for (const auto &lane : *lanes)
+                    includeDemo = includeDemo || lane["asset"].toString().startsWith("demo-");
+            auto all = includeDemo ? gs::demoAssets() : std::vector<std::shared_ptr<const gs::Asset>>{};
             all.insert(all.end(), imported.assets.begin(), imported.assets.end());
             deliver(
                 [this, json, token, all = std::move(all)]() mutable
@@ -520,7 +615,7 @@ void GrooveStackProcessor::restore(var json)
                             l.bars = jlimit(1, 8, static_cast<int>(v["bars"]));
                             l.cropBar = jlimit(0, 1024, static_cast<int>(v["crop"]));
                             l.nudge = jlimit(-128, 128, static_cast<int>(v["nudge"]));
-                            l.pitch = jlimit(-2, 2, static_cast<int>(v["pitch"]));
+                            l.pitch = jlimit(-6, 6, static_cast<int>(v["pitch"]));
                         }
                     if (auto xml = XmlDocument::parse(json["parameters"].toString()))
                         parameters.replaceState(ValueTree::fromXml(*xml));

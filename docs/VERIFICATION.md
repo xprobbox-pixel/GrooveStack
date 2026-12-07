@@ -26,3 +26,15 @@ Reproduce with `cmake --build build/dev`, `ctest --test-dir build/dev --output-o
 Built `build/dev/installers/GrooveStack-0.1.0-macOS-Universal2.pkg` with Apple's `pkgbuild` and `productbuild`. AU and VST3 are separate default-selected choices. Extracted payload verification confirmed the expected system plugin destinations, versioned receipts, non-relocatable upgrade metadata, both Mach-O architectures and valid ad-hoc bundle signatures. Installer welcome and dependency notices are included. The SHA-256 checksum was verified.
 
 The package itself is unsigned and not notarised. Optional Developer ID application/installer and keychain-profile notarisation hooks are implemented but were not exercised. Verification used `installer -showChoicesXML` and extracted payloads; no system installation or real DAW plugin scan was performed.
+
+## Version 0.1.1: recursive packs and Key Lock
+
+Rebuilt macOS Universal 2 AU, VST3 and standalone, then ran CTest: all three suites passed (151 checks total). The refreshed `.pkg` passed payload/destination, version, upgrade, architecture, bundle-signature and default-choice verification. The native editor snapshot was inspected. Installation into a DAW was not performed.
+
+### Recursive pack import
+
+40 checks cover root-level plus deeply nested WAVs, generic filenames with role/BPM/key inherited from folders, filename-tag precedence, unknown modes, hidden folders, corrupt/non-audio files, top-level pack grouping, metadata refresh on reimport, an additional pack preserving selections, and session recall retaining the exact imported pool and folder context.
+
+### Key matching
+
+58 checks cover exact source preference, shortest-interval same-mode transposition, unknown/mismatched-mode exclusion, major/minor source replacement, Camelot tags, compatible rerolls, held lane preservation/warnings, releasing Hold, Key Lock off/on, undo, no-compatible-source handling, preserved duration, actual rendered A-to-C pitch measured from waveform zero crossings, transposition recall beyond two semitones, and opening the editor without overwriting the selected key. The existing core suite's 53 checks also passed.

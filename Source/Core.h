@@ -20,11 +20,18 @@ struct Metadata
     juce::String reason;
 };
 Metadata classify(const juce::String &name, double duration = 0);
+Metadata classifyInContext(const juce::String &name, const juce::String &folderTags, double duration);
+struct KeyMatch
+{
+    bool allowed = true;
+    int semitones = 0;
+};
+KeyMatch matchKey(const Metadata &, int role, int root, int mode, bool enabled);
 int pitchFor(const Metadata &, int role, int root, int mode, bool enabled);
 int frameCount(int bars, double bpm, double rate);
 struct Asset
 {
-    juce::String id, pack, path;
+    juce::String id, pack, path, metadataContext;
     Metadata metadata;
     double rate = 44100;
     juce::AudioBuffer<float> audio;
@@ -58,6 +65,11 @@ struct ImportResult
     juce::StringArray diagnostics;
     int skipped = 0, unclassified = 0;
 };
+struct ImportSource
+{
+    juce::String path, pack, metadataContext;
+};
 ImportResult importPaths(const juce::StringArray &, std::atomic<bool> &cancel);
+ImportResult importSources(const std::vector<ImportSource> &, std::atomic<bool> &cancel);
 juce::var serialise(const State &, const std::vector<std::shared_ptr<const Asset>> &);
 } // namespace gs

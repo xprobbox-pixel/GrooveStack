@@ -7,8 +7,8 @@ This first slice establishes the repository, the reference-style JUCE editor and
 - Stereo instrument bus with no audio input; AUv2, VST3 and standalone CMake targets.
 - Scalable reference-style layout, brushed metal surfaces, nine coloured waveforms, amber hold indicators, per-lane M/S, crop and beat nudge controls, gain knobs, key selectors, Generate, native drag controls, transient selector, master trim and measured stereo peak meters.
 - Eighteen original deterministic synthesised demo loops; no commercial samples.
-- Worker-thread folder/file/ZIP import, JUCE decoding, filename role/BPM/key parsing, duration validation, content fingerprints, waveform peak caches and automatic exclusion of unresolved files.
-- ZIP traversal, absolute/drive path and symlink rejection; bounds of 10,000 entries and 1 GiB expanded data. Linked folders are traversed without following symlinks. Decode bounds: 120 seconds/file, mono/stereo, 8–192 kHz and 512 MiB decoded audio per import.
+- Worker-thread folder/file/ZIP import, JUCE decoding, filename/folder role/BPM/key parsing (including Camelot tags), duration validation, content fingerprints, waveform peak caches and automatic exclusion of unresolved files.
+- ZIP traversal, absolute/drive path and symlink rejection; bounds of 10,000 entries and 1 GiB expanded data. Top-level folders are scanned recursively without following symlinks. Nested files retain the selected root pack name, and missing filename metadata can fall back to folder tags. This context is saved in sessions. Decode bounds: 120 seconds/file, mono/stereo, 8–192 kHz and 512 MiB decoded audio per import.
 - Candidate selection with immediate-repeat avoidance, shared percussion pool, holds, deterministic RNG snapshots and 64-entry selection/edit undo/redo.
 - Independent pitch/time rendering with Signalsmith Stretch; immutable audio plans published through three bounded slots. Audio callback reads plans and atomics; slot reuse and plan destruction happen outside the callback.
 - Host PPQ and tempo following, fallback local audition, seek/loop phase handling; 20 ms gain smoothing and 128-frame plan crossfades.
@@ -18,9 +18,9 @@ This first slice establishes the repository, the reference-style JUCE editor and
 
 ## Boundaries and remaining work
 
-- No tempo/onset inference, Camelot parser, metadata override UI, role reassignment, downbeat editor, relink workflow, self-contained session bundle or persistent pack-manifest database yet. Source files must remain at their saved paths. Missing sources leave their lanes empty; missing-file diagnostics need improvement.
+- No tempo/onset inference, metadata override UI, role reassignment, downbeat editor, relink workflow, self-contained session bundle or persistent pack-manifest database yet. Source files must remain at their saved paths. Missing sources leave their lanes empty; missing-file diagnostics need improvement.
 - Fingerprints deduplicate identical files in the current pool; cross-pack provenance merging and equivalent decoded-audio deduplication remain to implement. ZIP extraction errors are reported but cancelled/successful extractions are not garbage-collected automatically. Import counters are shown on completion; per-file progress UI remains pending.
-- Root/mode changes adjust eligible current clips within the pitch caps; automatic replacement/reranking of tonal candidates on a key change is pending. Untagged/incompatible sources stay unpitched. Holds preserve edits and rendered pitch across generation.
+- Key Lock filters unknown/incompatible tonal sources, prefers exact root/mode matches and transposes Bass/Lead/Vocal by the shortest same-mode interval up to six semitones. Root/mode changes and enabling Key Lock reconcile unheld lanes; releasing Hold also reconciles that lane. Held mismatches are visibly labelled. Tuned percussion retains its two-semitone root/fifth limit; untuned drums are unchanged. Audio key detection is not implemented.
 - History currently covers selection and clip/tool edits. Pack membership and mix/FX gesture history are pending. Mix parameters are automatable and recallable through JUCE APVTS; host automation uses host history.
 - Offline spectral processing is shared by playback/export. Three cyclic periods warm the renderer; the middle period is read after input/output latency compensation. Dedicated drum mode evaluation and impulse alignment/quality qualification are pending.
 - PPQ drives each lane's phase against a fixed 4/4 source grid. Missing PPQ uses host seconds when available, otherwise a local beat counter. Non-4/4 hosts still play phrases in quarter-note multiples of four. Tempo changes trigger a worker rebuild at up to 4 Hz; the previous render is temporarily resampled to remain on the musical grid, so pitch may move briefly during fast automation. Production-quality continuous tempo automation remains pending.
@@ -33,7 +33,7 @@ This first slice establishes the repository, the reference-style JUCE editor and
 
 | Environment | Build | Runtime/host validation |
 | --- | --- | --- |
-| macOS 15.7.9, AppleClang 17, SDK 15.5 | AU, VST3 and standalone Universal 2 builds passed | 53 checks passed; actual editor snapshots at 1536 × 1024 and 1000 × 667 |
+| macOS 15.7.9, AppleClang 17, SDK 15.5 | AU, VST3 and standalone Universal 2 builds passed | 151 checks across core, recursive-import and key-matching suites passed; native editor snapshot checked |
 | Windows x64, VS 2022 | CI configured | Pending |
 | Ableton Live macOS / Windows | Plugin formats configured | Pending: host sync, single/multi-stem drag, project reload |
 | Logic Pro AU | AU target configured | Pending: AU validation and real host session |

@@ -23,3 +23,9 @@ cmake -S . -B build/dev -G Ninja -DCMAKE_BUILD_TYPE=Release \
 ```
 
 This is a local workaround, not a required flag for a clean Xcode toolchain or Windows. Keep JUCE headers before standard-library includes in the same include group to avoid macOS availability-macro conflicts with older toolchains.
+
+## Pack metadata and key matching (0.1.1)
+
+Folder discovery recursively records each file with its selected pack-root name and nearest-parent metadata context. Decoding uses explicit filename tags first, with folder tags filling missing role, BPM, root and mode. Session source records persist this context. Reimporting a fingerprint already in the pool refreshes missing metadata rather than duplicating the asset. A first usable groove can be created after an earlier unclassified-only import. Recall restores the actual pool and does not add demo loops unless they were present.
+
+`matchKey` returns an explicit eligibility flag and signed transposition. Generation, root/mode changes, enabling Key Lock and releasing Hold share this rule. Bass, Lead and Vocal require a known compatible mode; the root can shift by the shortest interval within six semitones. Exact sources rank first after avoiding the previous source on an explicit roll. Untuned drums stay unshifted. Tagged percussion matches root/fifth within two semitones. Held source, crop, nudge and rendered pitch remain fixed; the editor marks a held mismatch. Enabling Key Lock replaces or clears incompatible unheld tonal clips rather than silently using them unshifted. Disabling Key Lock resets current pitch offsets. Render preparation still commits the complete plan before publishing the new state.

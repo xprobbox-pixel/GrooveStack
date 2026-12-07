@@ -27,10 +27,10 @@ Build a single `.pkg` containing AU and VST3, both selected by default:
 
 ```sh
 cmake --build build/macos --target macos_installer
-python3 scripts/verify-macos-installer.py build/macos/installers/GrooveStack-0.1.0-macOS-Universal2.pkg
+python3 scripts/verify-macos-installer.py build/macos/installers/GrooveStack-0.1.1-macOS-Universal2.pkg
 ```
 
-The installer is written to `build/macos/installers/GrooveStack-0.1.0-macOS-Universal2.pkg` with a SHA-256 checksum. It installs `GrooveStack.component` into `/Library/Audio/Plug-Ins/Components` and `GrooveStack.vst3` into `/Library/Audio/Plug-Ins/VST3`, for all users. Administrator authorisation is requested by macOS Installer. Quit your DAW before installation, then reopen it and rescan plugins if needed. Existing copies at those destinations are upgraded without relocating the payload to another plugin folder.
+The installer is written to `build/macos/installers/GrooveStack-0.1.1-macOS-Universal2.pkg` with a SHA-256 checksum. It installs `GrooveStack.component` into `/Library/Audio/Plug-Ins/Components` and `GrooveStack.vst3` into `/Library/Audio/Plug-Ins/VST3`, for all users. Administrator authorisation is requested by macOS Installer. Quit your DAW before installation, then reopen it and rescan plugins if needed. Existing copies at those destinations are upgraded without relocating the payload to another plugin folder.
 
 By default this is an unsigned development installer with ad-hoc signed plugin bundles. Developer ID signing and notarisation are optional build hooks: set `GROOVESTACK_APPLICATION_IDENTITY`, `GROOVESTACK_INSTALLER_IDENTITY`, and, for notarisation, `GROOVESTACK_NOTARY_PROFILE` to a configured keychain profile. No credentials are embedded in the project. Release signing/notarisation and a real installation/DAW scan remain pending.
 
@@ -43,11 +43,13 @@ build/macos/GrooveStackTests_artefacts/Release/GrooveStackTests --snapshot /abso
 ## First groove
 
 1. Open the standalone app or insert GrooveStack as an instrument. No input bus is required.
-2. Press **DEMO** for eighteen original synthesised loops, or **ADD PACK** to import a folder, ZIP or audio files. Files can also be dropped on the window. Tags such as `Bass_126_Am_Loop.wav` supply role, tempo and key. Ambiguous or unresolved files remain outside automatic selection.
+2. Press **DEMO** for eighteen original synthesised loops, or **ADD PACK** to import a folder, ZIP or audio files. Files can also be dropped on the window. Select **Import folder and all subfolders** and choose the top-level pack folder. All supported audio inside it is scanned recursively and stays grouped under that pack, including samples that need metadata. Tags such as `Bass_126_Am_Loop.wav` supply role, tempo and key; missing tags can come from folders such as `Bass/126BPM/A minor/001.wav`. Explicit filename tags take priority. Corrupt/unsupported files and import limits are reported.
 3. Press the triangle or Space to audition, or start the host transport. Generate chooses candidates for unheld lanes; the amber padlock holds a lane. Dice rerolls one lane. `M` and `S` control mute and solo.
 4. Click a role or crop button to choose phrase length, crop start and reset nudge. Arrows rotate the source start by one beat. Click **FX** for lane high-pass, low-pass and pan settings.
 5. Set a common 1, 2, 4 or 8 bar range. **DRAG ALL** first renders persistent aligned 24-bit WAV files. After the status says ready, press it again to start a native file drag. Lane grip buttons render individual stems. The pack menu can reveal completed exports for manual DAW import.
 6. Use **SESSION** to save/open a `.groovestack` file. DAW state stores selections and linked paths. Demo audio is regenerated deterministically on recall.
+
+When **KEY** is lit, Key Lock prefers exact root/mode matches for Bass, Lead and Vocal, otherwise transposes a same-mode loop by the shortest interval (up to six semitones). Unknown keys/modes and major/minor mismatches are excluded from those lanes while locked. Changing root/mode or turning Key Lock on updates unheld tonal lanes; an unavailable lane is left empty with a message. Held lanes retain their source and pitch and show a warning if they no longer match; release Hold to bring them into the current key. Turning Key Lock off keeps current sources and resets their transposition. Untuned drum lanes stay unchanged; tagged tuned percussion can match the root or fifth within two semitones. Pitch badges show the applied shift. Note-name and Camelot tags are supported; audio key detection is not implemented.
 
 Exports live in `~/Documents/GrooveStack Exports` by default and outlive the plugin. Source folders stay linked; ZIPs expand into the platform application-data directory under `GrooveStack/Assets`.
 

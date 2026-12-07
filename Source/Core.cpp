@@ -43,7 +43,8 @@ Metadata classify(const juce::String &filename, double duration)
         m.bpm = std::stod(hit[2]);
     if (m.bpm < 60 || m.bpm > 200)
         m.bpm = 0;
-    if (std::regex_search(s, hit, std::regex(R"((^|[_ -])([a-g])([#b]?)(minor|min|major|maj|m)?([_ .-]|$))")))
+    if (std::regex_search(s, hit,
+                          std::regex(R"((^|[_ -])([a-g])([#b]?)([ _-]*(minor|min|major|maj|m))?([_ .-]|$))")))
     {
         const std::array<int, 7> notes{9, 11, 0, 2, 4, 5, 7};
         m.root = notes[static_cast<size_t>(hit[2].str()[0] - 'a')];
@@ -52,9 +53,18 @@ Metadata classify(const juce::String &filename, double duration)
         if (hit[3] == "b")
             --m.root;
         m.root = (m.root + 12) % 12;
-        const auto mode = hit[4].str();
+        const auto mode = hit[5].str();
         if (!mode.empty())
             m.mode = (mode == "major" || mode == "maj") ? 1 : 0;
+    }
+    if (m.mode < 0 && std::regex_search(s, hit, std::regex(R"((^|[_ -])(minor|min|major|maj)([_ .-]|$))")))
+        m.mode = (hit[2] == "major" || hit[2] == "maj") ? 1 : 0;
+    if (m.root < 0 && std::regex_search(s, hit, std::regex(R"((^|[_ -])(1[0-2]|[1-9])([ab])([_ .-]|$))")))
+    {
+        const std::array<int, 12> minor{8, 3, 10, 5, 0, 7, 2, 9, 4, 11, 6, 1};
+        const std::array<int, 12> major{11, 6, 1, 8, 3, 10, 5, 0, 7, 2, 9, 4};
+        m.mode = hit[3] == "a" ? 0 : 1;
+        m.root = (m.mode == 0 ? minor : major)[static_cast<size_t>(std::stoi(hit[2]) - 1)];
     }
     if (m.bpm > 0 && duration > 0)
     {
@@ -72,21 +82,82 @@ Metadata classify(const juce::String &filename, double duration)
                             : "Filename role and tempo tags";
     return m;
 }
+Metadata classifyInContext(const juce::String &name, const juce::String &folderTags, double duration)
+{
+    auto file = classify(name);
+    const auto folder = classify(folderTags);
+    if (file.reason.startsWith("Excluded"))
+        return file;
+    if (folder.reason.startsWith("Excluded"))
+        return folder;
+    if (file.role < 0 && folder.role >= 0)
+        file = classify(name + " " + roles[static_cast<size_t>(folder.role)]);
+    bool inherited = false;
+    if (file.bpm == 0 && folder.bpm > 0)
+    {
+        file.bpm = folder.bpm;
+        inherited = true;
+    }
+    if (file.root < 0 && folder.root >= 0)
+    {
+        file.root = folder.root;
+        if (file.mode < 0)
+            file.mode = folder.mode;
+        inherited = true;
+    }
+    else if (file.mode < 0 && folder.mode >= 0 && (folder.root < 0 || folder.root == file.root))
+    {
+        file.mode = folder.mode;
+        inherited = true;
+    }
+    if (file.role < 0 && folder.role >= 0)
+    {
+        file.role = folder.role;
+        inherited = true;
+    }
+    if (file.bpm > 0 && duration > 0)
+    {
+        const double bars = duration * file.bpm / 240.;
+        file.bars = juce::roundToInt(bars);
+        if (file.bars < 1 || std::abs(bars - file.bars) > .08)
+        {
+            file.eligible = false;
+            file.reason = "Tempo/duration conflict: set source BPM and bars";
+            return file;
+        }
+    }
+    file.eligible = file.role >= 0 && file.bpm > 0;
+    file.reason = file.role < 0                   ? "Unclassified: assign a lane role"
+                  : file.bpm == 0                 ? "Missing tempo: automatic selection disabled"
+                  : inherited || folder.role >= 0 ? "Filename and folder tags"
+                                                  : "Filename role and tempo tags";
+    return file;
+}
+KeyMatch matchKey(const Metadata &m, int role, int root, int mode, bool enabled)
+{
+    if (!enabled)
+        return {};
+    // Full tonal loops need both a root and a mode. Semitone transposition preserves mode.
+    if (role == 1 || role == 7 || role == 8)
+    {
+        if (m.root < 0 || m.mode < 0 || m.mode != mode)
+            return {false, 0};
+        return {true, (root - m.root + 18) % 12 - 6};
+    }
+    // Only explicitly tuned percussion is constrained. Untuned drums remain unchanged.
+    if ((role == 4 || role == 5) && m.root >= 0)
+    {
+        int distance = (root - m.root + 18) % 12 - 6;
+        const int fifth = (root + 7 - m.root + 18) % 12 - 6;
+        if (std::abs(fifth) < std::abs(distance))
+            distance = fifth;
+        return {std::abs(distance) <= 2, std::abs(distance) <= 2 ? distance : 0};
+    }
+    return {};
+}
 int pitchFor(const Metadata &m, int role, int root, int mode, bool enabled)
 {
-    if (!enabled || m.root < 0)
-        return 0;
-    int d = (root - m.root + 18) % 12 - 6;
-    if ((role == 1 || role == 7) && m.mode == mode && std::abs(d) <= 1)
-        return d;
-    if (role == 4 || role == 5)
-    {
-        int fifth = (root + 7 - m.root + 18) % 12 - 6;
-        if (std::abs(fifth) < std::abs(d))
-            d = fifth;
-        return std::abs(d) <= 2 ? d : 0;
-    }
-    return 0;
+    return matchKey(m, role, root, mode, enabled).semitones;
 }
 int frameCount(int bars, double bpm, double rate)
 {
@@ -193,7 +264,13 @@ std::vector<std::shared_ptr<const Asset>> demoAssets()
             auto a = std::make_shared<Asset>();
             a->id = "demo-" + juce::String(l) + "-" + juce::String(variant);
             a->pack = variant ? "Garage Grooves" : "Disco Tools";
-            a->metadata = {l, 9, 0, 4, 127, true, "Original synthesised demo loop"};
+            a->metadata = {l == 5 ? 4 : l,
+                           (l == 1 || l == 7 || l == 8) ? 9 : -1,
+                           (l == 1 || l == 7 || l == 8) ? 0 : -1,
+                           4,
+                           127,
+                           true,
+                           "Original synthesised demo loop"};
             a->rate = 22050;
             const int n = frameCount(4, 127, a->rate);
             a->audio.setSize(1, n);
@@ -241,17 +318,36 @@ std::vector<std::shared_ptr<const Asset>> demoAssets()
 ImportResult importPaths(const juce::StringArray &paths, std::atomic<bool> &cancel)
 {
     ImportResult result;
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-    juce::Array<juce::File> files;
-    auto appendDirectory = [&](const juce::File &directory)
+    std::vector<ImportSource> files;
+    bool limited = false;
+    auto appendDirectory = [&](const juce::File &directory, const juce::String &pack)
     {
-        for (const auto &entry : juce::RangedDirectoryIterator(directory, true, "*", juce::File::findFiles,
-                                                               juce::File::FollowSymlinks::no))
+        for (const auto &entry : juce::RangedDirectoryIterator(
+                 directory, true, "*", juce::File::findFiles | juce::File::ignoreHiddenFiles,
+                 juce::File::FollowSymlinks::no))
         {
-            if (cancel || files.size() >= 10000)
+            if (cancel)
                 break;
-            files.add(entry.getFile());
+            if (files.size() >= 10000)
+            {
+                limited = true;
+                break;
+            }
+            const auto file = entry.getFile();
+            const auto parts = juce::StringArray::fromTokens(
+                file.getRelativePathFrom(directory).replaceCharacter('\\', '/'), "/", "");
+            if (std::any_of(parts.begin(), parts.end(),
+                            [](const auto &part) { return part.startsWithChar('.') || part == "__MACOSX"; }))
+                continue;
+            juce::String context;
+            auto parent = file.getParentDirectory();
+            while (parent != directory && parent.isAChildOf(directory))
+            {
+                context += parent.getFileName() + " ";
+                parent = parent.getParentDirectory();
+            }
+            context += pack;
+            files.push_back({file.getFullPathName(), pack, context});
         }
     };
     const auto store = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -296,19 +392,33 @@ ImportResult importPaths(const juce::StringArray &paths, std::atomic<bool> &canc
                 destination.deleteRecursively();
                 continue;
             }
-            appendDirectory(destination);
+            appendDirectory(destination, f.getFileNameWithoutExtension());
         }
         else if (f.isDirectory())
-            appendDirectory(f);
+            appendDirectory(f, f.getFileName());
         else
-            files.add(f);
+            files.push_back({f.getFullPathName(), f.getParentDirectory().getFileName(), {}});
     }
+    auto decoded = importSources(files, cancel);
+    decoded.skipped += result.skipped;
+    decoded.diagnostics.addArray(result.diagnostics);
+    if (limited)
+        decoded.diagnostics.add("Import stopped at 10,000 files; import additional folders separately");
+    return decoded;
+}
+ImportResult importSources(const std::vector<ImportSource> &sources, std::atomic<bool> &cancel)
+{
+    ImportResult result;
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
     int64_t decodedBytes = 0;
-    for (const auto &file : files)
+    for (const auto &source : sources)
     {
+        const juce::File file(source.path);
         if (cancel)
             break;
-        if (file.isHidden() || file.getFullPathName().contains("__MACOSX"))
+        if (file.isHidden() || file.getFileName().startsWithChar('.') ||
+            file.getFullPathName().contains("__MACOSX"))
             continue;
         if (!file.hasFileExtension("wav;aif;aiff;flac;ogg;mp3"))
         {
@@ -335,9 +445,11 @@ ImportResult importPaths(const juce::StringArray &paths, std::atomic<bool> &canc
         decodedBytes += bytes;
         auto a = std::make_shared<Asset>();
         a->path = file.getFullPathName();
-        a->pack = file.getParentDirectory().getFileName();
+        a->pack = source.pack;
+        a->metadataContext = source.metadataContext;
         a->rate = reader->sampleRate;
-        a->metadata = classify(file.getFileNameWithoutExtension(), reader->lengthInSamples / a->rate);
+        a->metadata = classifyInContext(file.getFileNameWithoutExtension(), source.metadataContext,
+                                        reader->lengthInSamples / a->rate);
         a->audio.setSize(static_cast<int>(reader->numChannels), static_cast<int>(reader->lengthInSamples));
         if (!reader->read(&a->audio, 0, a->audio.getNumSamples(), 0, true, true))
         {
@@ -363,6 +475,8 @@ juce::var serialise(const State &s, const std::vector<std::shared_ptr<const Asse
     o->setProperty("mode", s.mode);
     o->setProperty("key", s.key);
     o->setProperty("transient", s.transient);
+    o->setProperty("demo", std::any_of(assets.begin(), assets.end(),
+                                       [](const auto &a) { return a->id.startsWith("demo-"); }));
     std::ostringstream rng;
     rng << s.rng;
     o->setProperty("rng", juce::String(rng.str()));
@@ -371,6 +485,17 @@ juce::var serialise(const State &s, const std::vector<std::shared_ptr<const Asse
         if (a->path.isNotEmpty())
             paths.add(a->path);
     o->setProperty("paths", paths);
+    juce::Array<juce::var> sources;
+    for (const auto &a : assets)
+        if (a->path.isNotEmpty())
+        {
+            auto *source = new juce::DynamicObject();
+            source->setProperty("path", a->path);
+            source->setProperty("pack", a->pack);
+            source->setProperty("context", a->metadataContext);
+            sources.add(juce::var(source));
+        }
+    o->setProperty("sources", sources);
     juce::Array<juce::var> lanes;
     for (auto &l : s.lanes)
     {
