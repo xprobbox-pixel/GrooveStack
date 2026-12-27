@@ -307,10 +307,73 @@ struct Candidate
 {
     std::shared_ptr<const gs::Asset> asset;
     int pitch = 0;
+    double cost = 0;
 };
+int soundingNote(const gs::Lane &lane, int step, int bars)
+{
+    const auto &notes = lane.asset->notes;
+    if (notes.empty())
+        return -1;
+    const int count = static_cast<int>(notes.size());
+    const int period = std::min({bars, lane.bars, lane.asset->metadata.bars}) * 8;
+    const int pos = (lane.cropBar * 8 + lane.nudge * 2 + step % period) % count;
+    const int note = notes[static_cast<size_t>((pos + count) % count)];
+    return note < 0 ? -1 : (note + lane.pitch + 12) % 12;
+}
+
+// Compare against the lanes that will actually remain in this groove.
+double fitCost(const gs::State &state, int index, const gs::Lane &candidate, bool fullRoll)
+{
+    const auto &a = *candidate.asset;
+    double cost = 8 * std::abs(std::log(a.metadata.bpm / state.bpm)) + .18 * std::abs(candidate.pitch);
+    if (state.bars % std::min(candidate.bars, state.bars) != 0)
+        cost += .9;
+    double timing = 0, harmony = 0;
+    int clocks = 0, pairs = 0;
+    for (int i = 0; i < gs::laneCount; ++i)
+    {
+        const auto &lane = state.lanes[static_cast<size_t>(i)];
+        if (!lane.asset || i == index || (fullRoll && i > index && !lane.held))
+            continue;
+        const auto &b = *lane.asset;
+        const auto fit = gs::matchKey(b.metadata, i, state.root, state.mode, state.key);
+        if (!fit.allowed || lane.pitch != fit.semitones)
+            continue;
+        if (a.hasSwing && b.hasSwing)
+        {
+            timing += std::abs(a.swing - b.swing);
+            ++clocks;
+        }
+        if (!state.key || a.notes.empty() || b.notes.empty())
+            continue;
+        int compared = 0;
+        double tension = 0;
+        for (int step = 0; step < state.bars * 8; ++step)
+        {
+            const int x = soundingNote(candidate, step, state.bars);
+            const int y = soundingNote(lane, step, state.bars);
+            if (x < 0 || y < 0)
+                continue;
+            const int distance = std::abs(x - y);
+            const int interval = std::min(distance, 12 - distance);
+            if (interval == 1 || interval == 6)
+                tension += 1;
+            else if (interval == 2)
+                tension += .55;
+            ++compared;
+        }
+        if (compared >= 2)
+        {
+            harmony += tension / compared;
+            ++pairs;
+        }
+    }
+    return cost + (clocks ? .35 * timing / clocks : .22 * a.gridError) + (pairs ? 2.5 * harmony / pairs : 0.);
+}
+
 // One eligibility rule is shared by generation and key-driven replacement.
 bool chooseLane(gs::State &next, const std::vector<std::shared_ptr<const gs::Asset>> &assets, int index,
-                bool keepCompatible, StringArray &unavailable)
+                bool keepCompatible, StringArray &unavailable, bool fullRoll = false)
 {
     auto &lane = next.lanes[static_cast<size_t>(index)];
     if (lane.held)
@@ -339,17 +402,31 @@ bool chooseLane(gs::State &next, const std::vector<std::shared_ptr<const gs::Ass
     if (index == 4 || index == 5)
     {
         const auto &other = next.lanes[index == 4 ? 5 : 4].asset;
-        if (other && std::any_of(candidates.begin(), candidates.end(),
-                                 [&](const auto &c) { return c.asset->id != other->id; }))
+        if (other && (!fullRoll || index == 5 || next.lanes[5].held))
             std::erase_if(candidates, [&](const auto &c) { return c.asset->id == other->id; });
     }
-    // An explicit roll can use a transposed alternative rather than repeat the only exact source.
-    if (!keepCompatible && lane.asset && candidates.size() > 1)
-        std::erase_if(candidates, [&](const auto &c) { return c.asset->id == lane.asset->id; });
-    int closest = 12;
-    for (const auto &c : candidates)
-        closest = std::min(closest, std::abs(c.pitch));
-    std::erase_if(candidates, [closest](const auto &c) { return std::abs(c.pitch) != closest; });
+    if (candidates.empty())
+    {
+        const bool wasActive = lane.asset != nullptr;
+        lane = {};
+        return wasActive;
+    }
+    double best = std::numeric_limits<double>::max();
+    for (auto &c : candidates)
+    {
+        gs::Lane proposed;
+        if (lane.asset && lane.asset->id == c.asset->id)
+            proposed = lane;
+        else
+            proposed.bars = jlimit(1, 8, c.asset->metadata.bars);
+        proposed.asset = c.asset;
+        proposed.pitch = c.pitch;
+        c.cost = fitCost(next, index, proposed, fullRoll);
+        best = std::min(best, c.cost);
+    }
+    // Keep variety within a close group. Never force a poor match just to avoid a repeat.
+    const double limit = best + (keepCompatible ? .01 : .65);
+    std::erase_if(candidates, [limit](const auto &c) { return c.cost > limit; });
     if (keepCompatible && lane.asset)
         for (const auto &c : candidates)
             if (c.asset->id == lane.asset->id)
@@ -361,9 +438,13 @@ bool chooseLane(gs::State &next, const std::vector<std::shared_ptr<const gs::Ass
             }
     if (lane.asset && candidates.size() > 1)
         std::erase_if(candidates, [&](const auto &c) { return c.asset->id == lane.asset->id; });
+    int closest = 12;
+    for (const auto &c : candidates)
+        closest = std::min(closest, std::abs(c.pitch));
+    std::erase_if(candidates, [closest](const auto &c) { return std::abs(c.pitch) != closest; });
     std::vector<double> weights;
     for (const auto &c : candidates)
-        weights.push_back(std::exp(-std::abs(c.asset->metadata.bpm - next.bpm) * .05));
+        weights.push_back(std::exp(-4 * (c.cost - best)));
     std::discrete_distribution<size_t> distribution(weights.begin(), weights.end());
     const auto &selected = candidates[distribution(next.rng)];
     const bool replaced = !lane.asset || lane.asset->id != selected.asset->id;
@@ -395,7 +476,7 @@ String keyStatus(const gs::State &state, const StringArray &unavailable)
             held.add(gs::roles[static_cast<size_t>(l)]);
     }
     if (!held.isEmpty())
-        message += " / held unchanged: " + held.joinIntoString(", ");
+        message += " / held unchanged, silenced by KEY: " + held.joinIntoString(", ");
     return message;
 }
 } // namespace
@@ -430,12 +511,12 @@ void GrooveStackProcessor::generate(int only)
     StringArray unavailable;
     for (int l = 0; l < gs::laneCount; ++l)
         if (only < 0 || only == l)
-            changed = chooseLane(next, assets, l, false, unavailable) || changed;
+            changed = chooseLane(next, assets, l, false, unavailable, only < 0) || changed;
     const auto message = keyStatus(next, unavailable);
     if (changed)
         rebuild(std::move(next), true, message);
     else
-        status = unavailable.isEmpty() ? "No new eligible loops / import a tagged pack" : message;
+        status = unavailable.isEmpty() ? "No closer match / current groove retained" : message;
 }
 void GrooveStackProcessor::undo()
 {
@@ -617,6 +698,18 @@ void GrooveStackProcessor::restore(var json)
                             l.nudge = jlimit(-128, 128, static_cast<int>(v["nudge"]));
                             l.pitch = jlimit(-6, 6, static_cast<int>(v["pitch"]));
                         }
+                    for (int i = 0; i < gs::laneCount; ++i)
+                    {
+                        auto &lane = next.lanes[static_cast<size_t>(i)];
+                        if (!lane.asset || lane.held)
+                            continue;
+                        const auto fit =
+                            gs::matchKey(lane.asset->metadata, i, next.root, next.mode, next.key);
+                        if (!fit.allowed)
+                            lane = {};
+                        else
+                            lane.pitch = fit.semitones;
+                    }
                     if (auto xml = XmlDocument::parse(json["parameters"].toString()))
                         parameters.replaceState(ValueTree::fromXml(*xml));
                     past.clear();

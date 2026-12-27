@@ -1,4 +1,5 @@
 #include "Core.h"
+#include <juce_dsp/juce_dsp.h>
 #include <regex>
 #include <signalsmith-stretch/signalsmith-stretch.h>
 #include <sstream>
@@ -11,7 +12,10 @@ static bool match(const std::string &s, const char *r)
 Metadata classify(const juce::String &filename, double duration)
 {
     Metadata m;
-    const auto s = filename.toLowerCase().toStdString();
+    const auto s = filename.replace(juce::String::fromUTF8("♯"), "#")
+                       .replace(juce::String::fromUTF8("♭"), "b")
+                       .toLowerCase()
+                       .toStdString();
     if (match(
             s,
             R"((^|[^a-z])(one.?shot|oneshot|hit|fill|pad|texture|fx|full.?drum|drum.?mix|full.?mix|multitrack)([^a-z]|$))"))
@@ -43,8 +47,10 @@ Metadata classify(const juce::String &filename, double duration)
         m.bpm = std::stod(hit[2]);
     if (m.bpm < 60 || m.bpm > 200)
         m.bpm = 0;
-    if (std::regex_search(s, hit,
-                          std::regex(R"((^|[_ -])([a-g])([#b]?)([ _-]*(minor|min|major|maj|m))?([_ .-]|$))")))
+    // A complete key wins over a take letter such as the A in Lead_A_127_Cmin.
+    static const std::regex fullKey(R"((^|[_ -])([a-g])([#b]?)([ _-]*(minor|min|major|maj|m))([_ .-]|$))");
+    static const std::regex rootOnly(R"((^|[_ -])([a-g])([#b]?)([_ .-]|$))");
+    if (std::regex_search(s, hit, fullKey) || std::regex_search(s, hit, rootOnly))
     {
         const std::array<int, 7> notes{9, 11, 0, 2, 4, 5, 7};
         m.root = notes[static_cast<size_t>(hit[2].str()[0] - 'a')];
@@ -140,7 +146,7 @@ KeyMatch matchKey(const Metadata &m, int role, int root, int mode, bool enabled)
     // Full tonal loops need both a root and a mode. Semitone transposition preserves mode.
     if (role == 1 || role == 7 || role == 8)
     {
-        if (m.root < 0 || m.mode < 0 || m.mode != mode)
+        if (m.scaleConflict || m.root < 0 || m.mode < 0 || m.mode != mode)
             return {false, 0};
         return {true, (root - m.root + 18) % 12 - 6};
     }
@@ -183,6 +189,9 @@ std::unique_ptr<Plan> render(const State &s, double rate)
         if (!lane.asset)
             continue;
         const auto &a = *lane.asset;
+        const auto fit = matchKey(a.metadata, l, s.root, s.mode, s.key);
+        if (!fit.allowed || lane.pitch != fit.semitones)
+            continue;
         const int bars = std::min({lane.bars, s.bars, std::max(1, a.metadata.bars)});
         plan->bars[static_cast<size_t>(l)] = bars;
         const int frames = frameCount(bars, s.bpm, rate);
@@ -242,6 +251,110 @@ std::unique_ptr<Plan> render(const State &s, double rate)
     }
     return plan;
 }
+// Import worker only. Cache dominant notes per eighth and attack timing within a beat.
+static void analyse(Asset &a)
+{
+    auto &m = a.metadata;
+    if (!m.eligible || m.bars < 1)
+        return;
+    const int length = a.audio.getNumSamples();
+    int channel = 0;
+    if (a.audio.getNumChannels() == 2 &&
+        a.audio.getMagnitude(1, 0, length) > a.audio.getMagnitude(0, 0, length))
+        channel = 1;
+    const float *samples = a.audio.getReadPointer(channel);
+    const double beat = a.rate * 60 / m.bpm;
+    constexpr int ticks = 48;
+    float previous = 0, largest = 0;
+    std::array<float, ticks> attacks{};
+    for (int tick = 0; tick < m.bars * 4 * ticks; ++tick)
+    {
+        const int start = juce::roundToInt(tick * beat / ticks);
+        const int end = std::min(length, juce::roundToInt((tick + 1) * beat / ticks));
+        if (start >= end)
+            break;
+        const float level = a.audio.getRMSLevel(channel, start, end - start);
+        largest = std::max(largest, level);
+        attacks[tick % ticks] += std::max(0.f, level - previous * 1.35f);
+        previous = level;
+    }
+    if (largest < 1.e-6f)
+    {
+        m.eligible = false;
+        m.reason = "Silent loop";
+        return;
+    }
+    float mass = 0, offbeat = 0;
+    for (int i = 0; i < ticks; ++i)
+    {
+        const int offset = (i + 6) % 12 - 6;
+        mass += attacks[i];
+        a.gridError += attacks[i] * std::abs(offset);
+        if (i >= 18 && i <= 32)
+        {
+            a.swing += attacks[i] * (i - 24);
+            offbeat += attacks[i];
+        }
+    }
+    if (mass > 0)
+        a.gridError /= mass;
+    if (offbeat > 0)
+        a.swing /= offbeat;
+    a.hasSwing = offbeat > mass * .12f;
+
+    if (m.role != 1 && m.role != 7 && m.role != 8)
+        return;
+    constexpr int size = 2048;
+    juce::dsp::FFT fft(11);
+    juce::dsp::WindowingFunction<float> window(size, juce::dsp::WindowingFunction<float>::hann);
+    const int stride = std::max(1, juce::roundToInt(a.rate / 8000.));
+    const double hz = a.rate / (stride * size);
+    std::array<float, 2 * size> data{};
+    int known = 0, outside = 0;
+    for (int step = 0; step < m.bars * 8; ++step)
+    {
+        const int start = juce::roundToInt((step + .5) * beat / 2) - size * stride / 2;
+        data.fill(0);
+        for (int i = 0; i < size; ++i)
+        {
+            const int pos = start + i * stride;
+            if (pos >= 0 && pos + stride <= length)
+                for (int j = 0; j < stride; ++j)
+                    data[i] += samples[pos + j] / stride;
+        }
+        window.multiplyWithWindowingTable(data.data(), size);
+        fft.performFrequencyOnlyForwardTransform(data.data(), true);
+        int peak = 1;
+        double energy = 0;
+        for (int i = 1; i < size / 2; ++i)
+        {
+            energy += data[i] * data[i];
+            if (data[i] > data[peak])
+                peak = i;
+        }
+        int note = -1;
+        const float y = data[peak];
+        if (peak * hz >= 35 && peak * hz <= 1500 && y > largest * 12 && y * y > .32 * energy)
+        {
+            const double delta = .5 * (data[peak + 1] - data[peak - 1]) /
+                                 std::max(1.e-9f, 2 * y - data[peak - 1] - data[peak + 1]);
+            const double midi = 69 + 12 * std::log2((peak + delta) * hz / 440.);
+            if (std::abs(midi - std::round(midi)) < .38)
+            {
+                note = juce::roundToInt(midi) % 12;
+                ++known;
+                // Include the raised seventh in minor.
+                const char *scale = m.mode == 1 ? "101011010101" : "101101011011";
+                if (scale[(note - m.root + 12) % 12] == '0')
+                    ++outside;
+            }
+        }
+        a.notes.push_back(note);
+    }
+    m.scaleConflict =
+        m.root >= 0 && m.mode >= 0 && known >= 4 && known * 2 >= m.bars * 8 && outside * 4 >= known * 3;
+}
+
 static void makePeaks(Asset &a)
 {
     for (size_t x = 0; x < a.peaks.size(); ++x)
@@ -458,6 +571,7 @@ ImportResult importSources(const std::vector<ImportSource> &sources, std::atomic
         }
         juce::SHA256 hash(file);
         a->id = hash.toHexString();
+        analyse(*a);
         makePeaks(*a);
         if (!a->metadata.eligible)
             ++result.unclassified;

@@ -31,7 +31,7 @@ struct FixtureFolder
         root.deleteRecursively();
     }
 };
-static void writeLoop(const File &file, double frequency, double bpm = 127.)
+static void writeLoop(const File &file, double frequency, double bpm = 127., int swingTicks = -1)
 {
     check(file.getParentDirectory().createDirectory().wasOk(), "create nested fixture directory");
     WavAudioFormat wav;
@@ -41,8 +41,13 @@ static void writeLoop(const File &file, double frequency, double bpm = 127.)
     stream.release();
     AudioBuffer<float> audio(1, gs::frameCount(1, bpm, 22050));
     for (int i = 0; i < audio.getNumSamples(); ++i)
-        audio.setSample(
-            0, i, .3f * static_cast<float>(std::sin(2 * MathConstants<double>::pi * frequency * i / 22050.)));
+    {
+        const double tick = std::fmod(i * bpm * 48 / (60 * 22050.), 48.);
+        const bool on = swingTicks < 0 || tick < 4 || (tick >= 24 + swingTicks && tick < 28 + swingTicks);
+        audio.setSample(0, i,
+                        (on ? .3f : 0.f) * static_cast<float>(std::sin(2 * MathConstants<double>::pi *
+                                                                       frequency * i / 22050.)));
+    }
     check(writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples()),
           "write original audio fixture");
 }
@@ -110,6 +115,49 @@ static void importChecks()
           "recall preserves root grouping and transposition");
     check(recalled.assets.size() == 5, "recall restores only the imported pool without adding demo samples");
 }
+static void grooveChecks()
+{
+    check(gs::classify("Lead_A_127_Cmin").root == 0, "take letter cannot override a complete key");
+    check(gs::classify(String::fromUTF8("Lead_127_B♭min")).root == 10, "unicode flat key");
+    FixtureFolder fixture;
+    auto pack = fixture.root.getChildFile("Fit");
+    writeLoop(pack.getChildFile("Bass_127_Am.wav"), 220.);
+    writeLoop(pack.getChildFile("Lead_127_Am_tension.wav"), 246.94); // B against A
+    writeLoop(pack.getChildFile("Lead_127_Cm_fifth.wav"), 392.);     // G becomes E
+    writeLoop(pack.getChildFile("Vocal_127_Am_bad.wav"), 233.08);    // Bb
+    writeLoop(pack.getChildFile("Clap_90BPM_far.wav"), 300., 90.);
+    writeLoop(pack.getChildFile("Clap_127_close.wav"), 301.);
+    writeLoop(pack.getChildFile("Perc_127_single.wav"), 330.);
+    writeLoop(pack.getChildFile("Kick_127_anchor.wav"), 110., 127., 0);
+    writeLoop(pack.getChildFile("Hats_127_straight.wav"), 900., 127., 0);
+    writeLoop(pack.getChildFile("Hats_127_swung.wav"), 910., 127., 7);
+    GrooveStackProcessor p;
+    p.import({pack.getFullPathName()});
+    settle(p);
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto &lanes = p.state.lanes;
+        check(lanes[7].asset && lanes[7].asset->path.contains("fifth") && lanes[7].pitch == -3,
+              "aligned transposed fifth outranks a sustained second in the same tagged key");
+        check(!lanes[8].asset, "strong sustained out-of-scale note blocked despite matching tag");
+        check(lanes[2].asset && lanes[2].asset->path.contains("straight"),
+              "choose hats with the kick's offbeat timing");
+        check(lanes[3].asset && lanes[3].asset->metadata.bpm == 127, "avoid excessive stretching");
+        check(lanes[4].asset && !lanes[5].asset, "one percussion loop does not double itself");
+        p.generate(i == 0 ? -1 : 7);
+        settle(p);
+    }
+    p.edit([](auto &s) { s.key = false; });
+    settle(p);
+    p.generate(8);
+    settle(p);
+    check(p.state.lanes[8].asset && p.state.lanes[8].asset->metadata.scaleConflict,
+          "key off explicitly allows flagged sample");
+    p.edit([](auto &s) { s.key = true; });
+    settle(p);
+    check(!p.state.lanes[8].asset, "relocking removes incompatible selection");
+}
+
 static void keyChecks()
 {
     auto a = gs::classify("Bass_127_Am_Loop");
@@ -154,6 +202,8 @@ static void keyChecks()
     check(p.state.lanes[1].asset->id == original->id && p.state.lanes[1].pitch == 0 &&
               p.state.lanes[1].nudge == 2,
           "held lane preserves pitch and edit on key change");
+    check(gs::render(p.state, 22050)->audio[1].getNumSamples() == 0,
+          "held mismatch excluded from playback and stems");
     check(p.status.contains("held unchanged"), "held key mismatch is reported");
     p.edit([](auto &s) { s.lanes[1].held = false; });
     settle(p);
@@ -235,6 +285,7 @@ int main(int argc, char **argv)
         if (argc == 2 && String(argv[1]) == "--key-checks")
         {
             keyChecks();
+            grooveChecks();
             std::cout << "PASS: " << checks << " key matching checks\n";
             return 0;
         }

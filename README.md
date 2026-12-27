@@ -27,10 +27,10 @@ Build a single `.pkg` containing AU and VST3, both selected by default:
 
 ```sh
 cmake --build build/macos --target macos_installer
-python3 scripts/verify-macos-installer.py build/macos/installers/GrooveStack-0.1.1-macOS-Universal2.pkg
+python3 scripts/verify-macos-installer.py build/macos/installers/GrooveStack-0.1.2-macOS-Universal2.pkg
 ```
 
-The installer is written to `build/macos/installers/GrooveStack-0.1.1-macOS-Universal2.pkg` with a SHA-256 checksum. It installs `GrooveStack.component` into `/Library/Audio/Plug-Ins/Components` and `GrooveStack.vst3` into `/Library/Audio/Plug-Ins/VST3`, for all users. Administrator authorisation is requested by macOS Installer. Quit your DAW before installation, then reopen it and rescan plugins if needed. Existing copies at those destinations are upgraded without relocating the payload to another plugin folder.
+The installer is written to `build/macos/installers/GrooveStack-0.1.2-macOS-Universal2.pkg` with a SHA-256 checksum. It installs `GrooveStack.component` into `/Library/Audio/Plug-Ins/Components` and `GrooveStack.vst3` into `/Library/Audio/Plug-Ins/VST3`, for all users. Administrator authorisation is requested by macOS Installer. Quit your DAW before installation, then reopen it and rescan plugins if needed. Existing copies at those destinations are upgraded without relocating the payload to another plugin folder.
 
 By default this is an unsigned development installer with ad-hoc signed plugin bundles. Developer ID signing and notarisation are optional build hooks: set `GROOVESTACK_APPLICATION_IDENTITY`, `GROOVESTACK_INSTALLER_IDENTITY`, and, for notarisation, `GROOVESTACK_NOTARY_PROFILE` to a configured keychain profile. No credentials are embedded in the project. Release signing/notarisation and a real installation/DAW scan remain pending.
 
@@ -49,7 +49,7 @@ cmake --preset windows
 cmake --build build/windows --target windows_installer
 ```
 
-The installer is `build/windows/installers/GrooveStack-0.1.1-Windows-x64-Setup.exe`, with a SHA-256 checksum. It installs VST3 system-wide into `C:\Program Files\Common Files\VST3\GrooveStack.vst3`. Administrator authorisation is requested. Quit your DAW before installing, then reopen it and rescan VST3 plugins. Uninstall through Windows Settings; sample packs, sessions and exports remain untouched. The MSVC runtime is linked statically, avoiding a separate redistributable download. Standalone remains available in the portable development ZIP.
+The installer is `build/windows/installers/GrooveStack-0.1.2-Windows-x64-Setup.exe`, with a SHA-256 checksum. It installs VST3 system-wide into `C:\Program Files\Common Files\VST3\GrooveStack.vst3`. Administrator authorisation is requested. Quit your DAW before installing, then reopen it and rescan VST3 plugins. Uninstall through Windows Settings; sample packs, sessions and exports remain untouched. The MSVC runtime is linked statically, avoiding a separate redistributable download. Standalone remains available in the portable development ZIP.
 
 CI runs the three audio/import/key test suites and a real silent install/uninstall on a disposable Windows worker. The installer check compares every installed plugin file to the build, checks x64 architecture and runtime dependencies, confirms notices and uninstaller files, then removes the plugin while preserving a user-data sentinel. Do not run this install/uninstall check on a workstation with GrooveStack already installed.
 
@@ -64,7 +64,11 @@ The default `.exe` is an unsigned development installer. Optional Authenticode s
 5. Set a common 1, 2, 4 or 8 bar range. **DRAG ALL** first renders persistent aligned 24-bit WAV files. After the status says ready, press it again to start a native file drag. Lane grip buttons render individual stems. The pack menu can reveal completed exports for manual DAW import.
 6. Use **SESSION** to save/open a `.groovestack` file. DAW state stores selections and linked paths. Demo audio is regenerated deterministically on recall.
 
-When **KEY** is lit, Key Lock prefers exact root/mode matches for Bass, Lead and Vocal, otherwise transposes a same-mode loop by the shortest interval (up to six semitones). Unknown keys/modes and major/minor mismatches are excluded from those lanes while locked. Changing root/mode or turning Key Lock on updates unheld tonal lanes; an unavailable lane is left empty with a message. Held lanes retain their source and pitch and show a warning if they no longer match; release Hold to bring them into the current key. Turning Key Lock off keeps current sources and resets their transposition. Untuned drum lanes stay unchanged; tagged tuned percussion can match the root or fifth within two semitones. Pitch badges show the applied shift. Note-name and Camelot tags are supported; audio key detection is not implemented.
+Leave **KEY** lit to keep Bass, Lead and Vocal in the selected key. GrooveStack requires a tagged root and matching major/minor mode, then shifts by the shortest interval (up to six semitones). It recognises note names and Camelot tags in filenames and folders. Untuned drums stay unchanged. Tagged percussion can move up to two semitones to the root or fifth.
+
+During import GrooveStack measures attacks and estimates dominant notes every eighth note. Generate and the lane dice favour similar swing, modest tempo changes, repeating phrase lengths and consonant intervals after transposition. A better-fitting transposed loop can beat an exact tag. If only poor alternatives remain, a roll can keep the current sound. A single percussion file plays on just one lane.
+
+KEY rejects tonal loops whose clear notes strongly contradict the tagged scale. These checks depend on reliable tags and can miss chords, passing notes or detuning. They do not infer missing keys. A held loop that no longer matches remains in place with its edits, silent in playback and excluded from export. Release Hold to rematch it or return to its original target key. Switching KEY off permits unmatched loops at their original pitch.
 
 Exports live in `~/Documents/GrooveStack Exports` by default and outlive the plugin. Source folders stay linked; ZIPs expand into the platform application-data directory under `GrooveStack/Assets`.
 

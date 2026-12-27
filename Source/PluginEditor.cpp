@@ -336,7 +336,7 @@ GrooveStackEditor::GrooveStackEditor(GrooveStackProcessor &p) : AudioProcessorEd
     key->getProperties().set("led", true);
     key->setTitle("Key Lock");
     key->setTooltip(
-        "Key Lock: exact-key tonal loops first, otherwise transpose same-mode loops. Held lanes stay fixed.");
+        "Match same-mode loops to the selected key. Incompatible held loops stay silent until released.");
     for (int i = 0; i < 12; ++i)
         root.addItem(StringArray{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}[i], i + 1);
     root.setSelectedId(processor.state.root + 1, dontSendNotification);
@@ -606,7 +606,7 @@ void GrooveStackEditor::paint(Graphics &raw)
             const auto fit = gs::matchKey(lane.asset->metadata, l, processor.state.root, processor.state.mode,
                                           processor.state.key);
             if (lane.held && (!fit.allowed || fit.semitones != lane.pitch))
-                text(g, "HELD / KEY UNCHANGED", {694, y + 31, 216, 14}, 10, Colour(0xffffbe36),
+                text(g, "HELD / SILENCED BY KEY", {694, y + 31, 216, 14}, 10, Colour(0xffffbe36),
                      Justification::centredRight);
         }
         else

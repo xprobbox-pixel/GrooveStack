@@ -18,6 +18,7 @@ struct Metadata
     double bpm = 0;
     bool eligible = false;
     juce::String reason;
+    bool scaleConflict = false;
 };
 Metadata classify(const juce::String &name, double duration = 0);
 Metadata classifyInContext(const juce::String &name, const juce::String &folderTags, double duration);
@@ -36,6 +37,9 @@ struct Asset
     double rate = 44100;
     juce::AudioBuffer<float> audio;
     std::array<float, 640> peaks{};
+    std::vector<int> notes;
+    float gridError = 0, swing = 0;
+    bool hasSwing = false;
 };
 struct Lane
 {
